@@ -1,0 +1,165 @@
+import AppKit
+import BSPCore
+
+/// Developer aid: `BSP1 file.wad --snapshot out.png [--mode sectors] [--select 3] [--3d] [--floor3d 0] [--quit]`
+/// renders the main window to a PNG after launch (no screen-recording permission required).
+@MainActor enum DebugSnapshot {
+    static func runIfRequested() {
+        let args = CommandLine.arguments
+        if let j = args.firstIndex(of: "--bench3d"), j + 1 < args.count {
+            bench3D(map: args[j + 1]); exit(0)
+        }
+        if let j = args.firstIndex(of: "--hover3d"), j + 2 < args.count {
+            hover3D(map: args[j + 1], to: args[j + 2]); exit(0)
+        }
+        if let j = args.firstIndex(of: "--door-demo"), j + 1 < args.count {
+            doorDemo(to: args[j + 1]); NSApp.terminate(nil); return
+        }
+        guard let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count else { return }
+        let out = URL(fileURLWithPath: args[i + 1])
+        func value(_ flag: String) -> String? {
+            guard let j = args.firstIndex(of: flag), j + 1 < args.count else { return nil }
+            return args[j + 1]
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            if let ws = ActiveWorkspace.shared.workspace, let doc = ws.doc {
+                if let m = value("--mode"), let mode = EditMode(rawValue: m) { doc.setMode(mode) }
+                if let s = value("--select").flatMap(Int.init) { doc.selection = [s] }
+                if args.contains("--3d") { doc.show3D = true }
+                if args.contains("--draw") { doc.drawTool = true }
+                if args.contains("--door") {
+                    doc.setMode(.linedefs)
+                    doc.selection = Set(doc.map.linedefs.indices.filter { doc.map.linedefs[$0].back != nil }.prefix(1))
+                    doc.requestDoor()
+                }
+                if args.contains("--offset") { doc.paint.tool = .offset }
+                if let n = value("--floor3d").flatMap(Int.init) { doc.paint.selection = [.floor(sector: n)] }
+                if args.contains("--prefabs") { doc.showPrefabs = true }
+                if let n = value("--place").flatMap(Int.init), n < Prefabs.builtIn.count,
+                   let p1 = doc.map.things.first(where: { $0.type == 1 }), let sec = doc.map.sector(at: p1.point) {
+                    doc.setMode(.sectors)
+                    doc.selection = [sec]
+                    doc.focusOnSelection()
+                    doc.selection = []
+                    doc.canvas.cursor = p1.point + Vec2(0, 128)
+                    doc.beginPlacement(Prefabs.builtIn[n])
+                }
+                if args.contains("--paint") {
+                    doc.paint.recentWalls = ["STARTAN3", "BIGDOOR2", "COMPBLUE", "SUPPORT3"]
+                    doc.paint.recentFlats = ["FLOOR4_8", "NUKAGE1"]
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                capture(to: out)
+                if args.contains("--quit") { exit(0) }
+            }
+        }
+    }
+
+    /// `BSP1 DOOM2.WAD --hover3d MAP01 out.png`: renders the player-start view with the surface
+    /// straight ahead hovered (`--no-hover` for none, `--select` to also select a fan of surfaces),
+    /// to check the highlights without a mouse.
+    static func hover3D(map name: String, to out: String) {
+        guard let path = CommandLine.arguments.dropFirst().first(where: { $0.lowercased().hasSuffix(".wad") }),
+              let wad = WadCache.load(URL(fileURLWithPath: path)),
+              let entry = DoomMapCodec.maps(in: wad).first(where: { $0.name == name.uppercased() }),
+              let map = try? DoomMapCodec.read(entry, from: wad),
+              let r = Renderer3D(map: map, resources: ResourceManager(wads: [wad])) else { print("hover3d: can't load \(name)"); return }
+        let p1 = map.things.first { $0.type == 1 }
+        let start = p1?.point ?? map.bounds.center
+        let floor = map.sector(at: start).map { Double(map.sectors[$0].floorHeight) } ?? 0
+        r.camera.position = SIMD3(start.x, start.y, floor + Camera3D.eyeHeight)
+        r.camera.yaw = Double(p1?.angle ?? 90)
+        r.camera.pitch = -12
+        let o = r.camera.position, d = r.camera.forward
+        r.hoverSurface = map.pickSurface(origin: (o.x, o.y, o.z), direction: (d.x, d.y, d.z))?.surface
+        if CommandLine.arguments.contains("--no-hover") { r.hoverSurface = nil }
+        if CommandLine.arguments.contains("--select") {
+            // Select what lies along a fan of rays across the view (walls and flats).
+            var sel = Set<SurfaceRef>()
+            for dy in stride(from: -40.0, through: 40.0, by: 8) {
+                for dp in [-25.0, 5.0] {
+                    var c = r.camera; c.yaw += dy; c.pitch += dp
+                    let f = c.forward
+                    if let s = map.pickSurface(origin: (o.x, o.y, o.z), direction: (f.x, f.y, f.z))?.surface { sel.insert(s) }
+                }
+            }
+            r.selection = sel
+            r.pixelScale = 2
+            print("hover3d: selected \(sel.count)")
+        }
+        print("hover3d: hovering \(r.hoverSurface.map { "\($0)" } ?? "nothing")")
+        guard let img = r.renderImage(size: CGSize(width: 1280, height: 720)),
+              let dest = CGImageDestinationCreateWithURL(URL(fileURLWithPath: out) as CFURL, "public.png" as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, img, nil)
+        CGImageDestinationFinalize(dest)
+    }
+
+    /// `BSP1 DOOM2.WAD --bench3d MAP29`: times the 3D renderer offscreen from the player start
+    /// (and the map's busiest spot by sprite count), at 2560×1440, and prints the averages.
+    static func bench3D(map name: String) {
+        guard let path = CommandLine.arguments.dropFirst().first(where: { $0.lowercased().hasSuffix(".wad") }),
+              let wad = WadCache.load(URL(fileURLWithPath: path)),
+              let entry = DoomMapCodec.maps(in: wad).first(where: { $0.name == name.uppercased() }),
+              let map = try? DoomMapCodec.read(entry, from: wad) else { print("bench3d: can't load \(name)"); return }
+        var stack = [wad]
+        if wad.kind == .pwad, let iw = Preferences.iwadPath, let i = WadCache.load(URL(fileURLWithPath: iw)) { stack.insert(i, at: 0) }
+        let res = ResourceManager(wads: stack)
+        guard let r = Renderer3D(map: map, resources: res) else { print("bench3d: no Metal"); return }
+        let start = map.things.first { $0.type == 1 }?.point ?? map.bounds.center
+        let floor = map.sector(at: start).map { Double(map.sectors[$0].floorHeight) } ?? 0
+        r.camera.position = SIMD3(start.x, start.y, floor + Camera3D.eyeHeight)
+        _ = r.benchmark(frames: 20, size: CGSize(width: 2560, height: 1440))   // warm texture uploads
+        let a = r.benchmark(frames: 240, size: CGSize(width: 2560, height: 1440))
+        // Flying high over the middle of the map sees most of it at once: the worst case.
+        let c = map.bounds.center
+        r.camera.position = SIMD3(c.x, c.y, 1200); r.camera.pitch = -35
+        let b = r.benchmark(frames: 240, size: CGSize(width: 2560, height: 1440))
+        // An edit (one texture change) rebuilds the scene: time that too.
+        var edited = map
+        var rebuild = 0.0
+        for i in 0..<10 {
+            if let sd = edited.linedefs[i].front { edited.sidedefs[sd].middle = i % 2 == 0 ? "STARTAN3" : "STARG3" }
+            let t = CACurrentMediaTime()
+            r.update(map: edited, resources: res)
+            rebuild += CACurrentMediaTime() - t
+        }
+        print(String(format: "bench3d %@ (%d lines, %d things) 2560x1440 — start: cpu %.3f ms gpu %.3f ms · overview: cpu %.3f ms gpu %.3f ms · edit rebuild %.2f ms",
+                     name, map.linedefs.count, map.things.count, a.cpu, a.gpu, b.cpu, b.gpu, rebuild / 10 * 1000))
+    }
+
+    /// Builds two rooms joined by an inserted keyed door and renders them in 3D.
+    static func doorDemo(to path: String) {
+        guard let iwad = Preferences.iwadPath, let wad = WadCache.load(URL(fileURLWithPath: iwad)) else { return }
+        let res = ResourceManager(wads: [wad])
+        var m = MapData(name: "MAP01")
+        var d = EditDefaults()
+        d.wall = "STARTAN3"; d.ceilingHeight = 160
+        m.draw(path: [Vec2(0, 0), Vec2(0, 256), Vec2(256, 256), Vec2(256, 0)], closed: true, defaults: d)
+        m.draw(path: [Vec2(448, 0), Vec2(448, 256), Vec2(704, 256), Vec2(704, 0)], closed: true, defaults: d)
+        d.ceilingHeight = 128
+        m.draw(path: [Vec2(256, 64), Vec2(256, 192), Vec2(448, 192), Vec2(448, 64)], closed: true, defaults: d)
+        m.draw(path: [Vec2(352, 64), Vec2(352, 192)], closed: false, defaults: d)
+        guard let line = m.nearestLinedef(to: Vec2(352, 128), within: 2) else { print("no doorway line"); return }
+        var style = DoorStyle()
+        style.face = "BIGDOOR2"; style.key = .red; style.track = "DOORRED"
+        do {
+            try m.insertDoor(at: line, style: style, defaults: d) { res.textureDefs[$0]?.width }
+        } catch { print("door failed: \(error.localizedDescription)"); return }
+        m.things.append(Thing(x: 120, y: 128, angle: 0, type: 1))
+        print("sectors \(m.sectors.count) lines \(m.linedefs.count) issues: \(MapChecker.check(m, resources: res).map(\.message))")
+        guard let img = Renderer3D.snapshot(map: m, resources: res, position: Vec2(200, 118), angle: 6, size: CGSize(width: 960, height: 600)) else { return }
+        let rep = NSBitmapImageRep(cgImage: img)
+        try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    }
+
+    static func capture(to url: URL) {
+        let main = NSApp.windows.first(where: { $0.isVisible && $0.frame.height > 200 && $0.sheetParent == nil })
+        guard let w = main?.attachedSheet ?? main,
+              let view = w.contentView?.superview ?? w.contentView else { return }
+        guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+        view.cacheDisplay(in: view.bounds, to: rep)
+        // Metal layers don't participate in cacheDisplay; composite them via CALayer rendering.
+        if let png = rep.representation(using: .png, properties: [:]) { try? png.write(to: url) }
+    }
+}
