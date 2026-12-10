@@ -168,7 +168,9 @@ struct UndoEntry {
     }
 
     func nextMapName() -> String {
-        let existing = Set(maps.map(\.name) + [map.name])
+        // During init `map` is an empty MAP01 placeholder; it isn't a real map, so don't count it.
+        let placeholder = map.isEmpty && !modifiedMaps.contains(map.name)
+        let existing = Set(maps.map(\.name) + (placeholder ? [] : [map.name]))
         if isDoom1 {
             for e in 1...4 { for m in 1...9 where !existing.contains("E\(e)M\(m)") { return "E\(e)M\(m)" } }
         }
