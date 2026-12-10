@@ -32,6 +32,10 @@ swift test -Xswiftc -F$F -Xlinker -F$F -Xlinker -rpath -Xlinker $F -Xlinker -rpa
   - Dragged geometry snaps to the grid. Vertices dropped on another vertex merge with it.
   - When you switch modes, the selection carries over (for example, a selected sector becomes its linedefs).
 - **Draw tool.** Drawing a closed shape creates a sector automatically. A line drawn across a room splits it in two. A shape drawn inside a room becomes a two-sided inner sector. A room drawn off an existing wall (start and end on it) joins through it: the drawing finishes when you touch the wall again, and that stretch of wall becomes an open two-sided passage with its middle texture removed. Lines crossing existing geometry are split where they meet.
+- **Shapes.** In the draw tool, choose **RECT**, **ELLIPSE** or **GRID** from the bar at the top of the map (Tab cycles them) and drag from corner to corner, or click both corners. ⇧ makes a square or circle. Set an ellipse's sides, or a grid's columns and rows, in the same bar. Shapes become sectors the same way drawn lines do, and a grid becomes one sector per cell.
+- **Curves.** Select lines and use **Curve** in the inspector (or **Map ▸ Curve Lines**). It bends each line into an arc of the angle and number of pieces you set, bulging **OUT** (away from the front side, so a room's wall pushes outward) or **IN**. Hover **CURVE** to preview the arcs. Texture offsets follow the curve.
+- **Join and merge sectors (⌘J, ⇧⌘J).** Joining makes the selected sectors one sector, using the settings of the first one you selected. Merging also removes the lines between them.
+- **Gradients.** With several sectors selected, **SPREAD** steps floor, ceiling or light evenly from the first selected sector to the last. **STEP** sets each one to the first's value plus a fixed amount per sector, for stairs. ⇧-click sectors in the order you want; a box selection adds them by index.
 - **Inspector.**
   - Works on the whole selection at once; mixed values show as "—".
   - Number fields can be typed into (`++8` and `--8` also work), stepped with − and +, or scrubbed by dragging the label.
@@ -81,8 +85,9 @@ swift test -Xswiftc -F$F -Xlinker -F$F -Xlinker -rpath -Xlinker $F -Xlinker -rpa
   - Select something and press **SAVE SELECTION** (⇧⌘P) to add it.
   - Click a card to pick it up, then place it like a paste.
   - Prefabs are JSON files in `~/Library/Application Support/BSP-1/Prefabs`.
+- **Find & Replace (⌘F).** Search wall textures (choose upper, middle or lower), flats (floor, ceiling or both), thing types, line specials, line tags, sector types or sector tags. Names take `*` and `?` wildcards. Search the whole map or only the selection, click a result to select and zoom to it, **SELECT ALL** to select every match, or **REPLACE ALL** in one undoable step. Opening it with something selected starts from that object's texture, flat or type.
 - **Game setup.** Choose the IWAD and source port on the welcome screen, in Settings (⌘,), from the chips in the editor's top bar, or from the Map menu. Each can be browsed for or picked from the detected list. Changing the IWAD reloads textures in open PWADs.
-- **Play (⌘R).** Builds the nodes and launches your source port on the map open in the editor (the one highlighted in the map list; the PLAY button shows its name). GZDoom-family ports start on any map name with `+map`; other ports use `-warp`, which only works for names like MAP07 or E2M3, so name test maps that way for them. crispy-doom, dsda-doom, woof, chocolate-doom and GZDoom/UZDoom are detected automatically.
+- **Play (⌘R).** Builds the nodes and launches your source port on the map open in the editor (the one highlighted in the map list; the PLAY button shows its name). GZDoom-family ports start on any map name with `+map`; other ports use `-warp`, which only works for names like MAP07 or E2M3, so name test maps that way for them. crispy-doom, dsda-doom, woof, chocolate-doom and GZDoom/UZDoom are detected automatically. **Play from 3D Camera** (⌥⌘R, ⌥-click PLAY, or right-click ▸ **Test from Here** on the map) starts you where the 3D camera is, facing the same way; only the test copy's player 1 start moves.
 
 ## Keys
 
@@ -90,6 +95,8 @@ swift test -Xswiftc -F$F -Xlinker -F$F -Xlinker -rpath -Xlinker $F -Xlinker -rpa
 |---|---|
 | V L S T / 1–4 | Edit mode |
 | D | Draw tool (click start point to close, ⏎ to finish, ⌫ to remove a point) |
+| Tab (drawing) | Cycle draw shape: lines, rectangle, ellipse, grid |
+| ⌘J · ⇧⌘J | Join · merge selected sectors |
 | I | Insert thing / split nearest line |
 | F / X | Flip / split selected linedefs |
 | [ ] | Grid size · G snap |
@@ -110,6 +117,8 @@ swift test -Xswiftc -F$F -Xlinker -F$F -Xlinker -rpath -Xlinker $F -Xlinker -rpa
 | 3D: B · O · T · X · 0 · ⌫ | Paint tool · offset tool · texture picker · auto-align · reset offsets · clear texture |
 | 3D: ⌘-drag | Slide texture (walls) / move height (flats) |
 | 3D: ⌥ arrows | Offsets (walls) / heights (flats) |
+| ⌘F | Find & Replace |
+| ⌥⌘R · ⌥-click PLAY | Play from the 3D camera |
 | ⌘Z ⇧⌘Z ⌘S ⌘B ⌘R | Undo · Redo · Save · Build nodes · Play |
 
 ## Layout

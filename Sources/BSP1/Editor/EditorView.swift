@@ -48,6 +48,7 @@ struct EditorView: View {
         .onChange(of: doc.showPrefabs) { _, show in if show && !showSidebar { showSidebar = true } }
         .sheet(isPresented: $newMapPrompt) { NewMapSheet(doc: doc) }
         .sheet(isPresented: $doc.showDoorSheet) { DoorBuilderSheet(doc: doc) }
+        .sheet(isPresented: $doc.showFind) { FindReplaceSheet(doc: doc) }
         .sheet(item: $doc.importRequest) { ImportTextureSheet(doc: doc, request: $0) }
         .focusedSceneObject(doc)
         .navigationTitle(doc.displayName)
@@ -110,7 +111,7 @@ struct TopBar: View {
                 .opacity(doc.show3D ? 0.4 : 1)
                 Rectangle().fill(Theme.hairline).frame(width: 0.5, height: 22).padding(.horizontal, 4)
                 SetupChips()
-                PlayButton(map: doc.map.name) { doc.testPlay() }
+                PlayButton(map: doc.map.name) { fromCamera in doc.testPlay(fromCamera: fromCamera) }
             }
             .padding(.trailing, 12)
         }
@@ -180,10 +181,11 @@ private struct GridStep: View {
 struct PlayButton: View {
     /// The map open in the editor (highlighted in the sidebar), which PLAY starts on.
     var map: String
-    var action: () -> Void
+    /// Called with true to start from the 3D camera (⌥-click or the right-click menu).
+    var action: (_ fromCamera: Bool) -> Void
     @State private var hovering = false
     var body: some View {
-        Button(action: action) {
+        Button { action(NSEvent.modifierFlags.contains(.option)) } label: {
             HStack(spacing: 6) {
                 Image(systemName: "play.fill").font(.system(size: 9, weight: .bold))
                 Text("PLAY").font(Theme.label(10)).tracking(0.8)
@@ -195,7 +197,11 @@ struct PlayButton: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .help("Build nodes and test \(map) in your source port (⌘R)")
+        .help("Build nodes and test \(map) in your source port (⌘R) · ⌥-click to start from the 3D camera (⌥⌘R)")
+        .contextMenu {
+            Button("Play from Player 1 Start") { action(false) }
+            Button("Play from 3D Camera") { action(true) }
+        }
     }
 }
 
@@ -358,20 +364,68 @@ struct CanvasOverlay: View {
     var body: some View {
         VStack(alignment: .leading) {
             if doc.drawTool && !doc.show3D {
-                HStack(spacing: 8) {
-                    Circle().fill(Theme.accent).frame(width: 6, height: 6)
-                    MicroLabel("Draw", color: Theme.text)
-                    Text("CLICK TO PLACE · CLICK START TO CLOSE · ⏎ FINISH · ⌫ UNDO POINT · ESC EXIT")
-                        .font(Theme.mono(9)).foregroundStyle(Theme.textDim)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 6) {
+                        Circle().fill(Theme.accent).frame(width: 6, height: 6)
+                        MicroLabel("Draw", color: Theme.text).padding(.trailing, 4)
+                        ForEach(DrawShape.allCases) { shape in
+                            chip(shape.rawValue.uppercased(), on: doc.drawShape == shape) { doc.drawShape = shape }
+                        }
+                        switch doc.drawShape {
+                        case .ellipse:
+                            stepper("SIDES", value: $doc.ellipseSides, range: 3...64)
+                        case .grid:
+                            stepper("COLS", value: $doc.gridCols, range: 1...32)
+                            stepper("ROWS", value: $doc.gridRows, range: 1...32)
+                        default: EmptyView()
+                        }
+                    }
+                    Text(hint).font(Theme.mono(9)).foregroundStyle(Theme.textDim)
+                        .allowsHitTesting(false)
                 }
-                .padding(.horizontal, 10).frame(height: 26)
+                .padding(.horizontal, 10).padding(.vertical, 7)
                 .background(RoundedRectangle(cornerRadius: 5).fill(Theme.base.opacity(0.92)))
                 .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(Theme.hairline, lineWidth: 0.5))
                 .padding(12)
             }
-            Spacer()
+            Spacer().allowsHitTesting(false)
         }
-        .allowsHitTesting(false)
+    }
+
+    private var hint: String {
+        switch doc.drawShape {
+        case .lines: return "CLICK TO PLACE · CLICK START TO CLOSE · ⏎ FINISH · ⌫ UNDO POINT · TAB SHAPE · ESC EXIT"
+        case .ellipse: return "DRAG CORNER TO CORNER (OR CLICK TWICE) · ⇧ CIRCLE · ⌥ NO SNAP · TAB SHAPE · ESC EXIT"
+        case .rectangle, .grid: return "DRAG CORNER TO CORNER (OR CLICK TWICE) · ⇧ SQUARE · ⌥ NO SNAP · TAB SHAPE · ESC EXIT"
+        }
+    }
+
+    private func chip(_ title: String, on: Bool, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(Theme.mono(9, .semibold))
+                .foregroundStyle(on ? Theme.base : Theme.textDim)
+                .padding(.horizontal, 8).frame(height: 20)
+                .background(RoundedRectangle(cornerRadius: 4).fill(on ? Theme.text : Theme.raised))
+        }
+        .buttonStyle(.plain).focusEffectDisabled()
+    }
+
+    private func stepper(_ label: String, value: Binding<Int>, range: ClosedRange<Int>) -> some View {
+        HStack(spacing: 4) {
+            MicroLabel(label, color: Theme.textFaint, size: 8).padding(.leading, 6)
+            stepButton("minus") { value.wrappedValue = max(range.lowerBound, value.wrappedValue - 1) }
+            Text("\(value.wrappedValue)").font(Theme.mono(10, .bold)).foregroundStyle(Theme.text).frame(minWidth: 18)
+            stepButton("plus") { value.wrappedValue = min(range.upperBound, value.wrappedValue + 1) }
+        }
+    }
+
+    private func stepButton(_ icon: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.system(size: 8, weight: .bold)).foregroundStyle(Theme.textDim)
+                .frame(width: 20, height: 20)
+                .background(RoundedRectangle(cornerRadius: 4).fill(Theme.raised))
+        }
+        .buttonStyle(.plain).focusEffectDisabled()
     }
 }
 

@@ -25,6 +25,8 @@ struct MapCanvas: NSViewRepresentable {
             }
         }
         if !doc.drawTool && !v.drawPoints.isEmpty { v.drawPoints = [] }
+        if doc.drawShape != .lines && !v.drawPoints.isEmpty { v.drawPoints = [] }
+        if (!doc.drawTool || doc.drawShape == .lines) && v.shapeStart != nil { v.shapeStart = nil }
         // Leaving the 3D view removes its Metal view, which held keyboard focus. Take focus
         // back so keys like ` reach the canvas again.
         if v.wasShowing3D && !doc.show3D {
@@ -60,6 +62,9 @@ final class MapCanvasView: NSView {
     }
     var drag: DragState = .none
     var drawPoints: [Vec2] = []
+    /// First corner of a rectangle, ellipse or grid being drawn.
+    var shapeStart: Vec2?
+    private var shapeDragged = false
     var spaceDown = false
     /// Thing type being dragged in from the thing palette, drawn as a ghost under the pointer.
     var dropThingType: Int?
@@ -147,8 +152,26 @@ final class MapCanvasView: NSView {
         drawThings(ctx, doc: doc)
         drawOverlays(ctx, doc: doc)
         drawCameraMark(ctx, doc: doc)
+        drawCurvePreview(ctx, doc: doc)
         drawPlacement(ctx, doc: doc)
         if let t = dropThingType { drawThingGhost(ctx, type: t, angle: 90, at: doc.snapped(doc.canvas.cursor), doc: doc) }
+    }
+
+    /// While the CURVE button is hovered: the arcs the selected lines would become.
+    private func drawCurvePreview(_ ctx: CGContext, doc: EditorDocument) {
+        guard doc.curvePreview, doc.mode == .linedefs else { return }
+        let c = doc.curve
+        ctx.setStrokeColor(CGTheme.draw)
+        ctx.setLineWidth(2)
+        ctx.setLineDash(phase: 0, lengths: [5, 3])
+        for l in doc.selection where l < doc.map.linedefs.count {
+            let a = doc.map.start(of: l), b = doc.map.end(of: l)
+            let pts = [a] + MapData.arcPoints(from: a, to: b, degrees: c.signedDegrees, segments: c.segments) + [b]
+            ctx.move(to: toView(pts[0]))
+            for p in pts.dropFirst() { ctx.addLine(to: toView(p)) }
+        }
+        ctx.strokePath()
+        ctx.setLineDash(phase: 0, lengths: [])
     }
 
     // MARK: 3D camera marker
@@ -582,6 +605,21 @@ final class MapCanvasView: NSView {
             ctx.move(to: CGPoint(x: cp.x - 10, y: cp.y)); ctx.addLine(to: CGPoint(x: cp.x + 10, y: cp.y))
             ctx.move(to: CGPoint(x: cp.x, y: cp.y - 10)); ctx.addLine(to: CGPoint(x: cp.x, y: cp.y + 10))
             ctx.strokePath()
+            let shape = shapePaths(doc: doc)
+            if !shape.isEmpty, let (a, b) = shapeCorners(doc: doc) {
+                ctx.setStrokeColor(CGTheme.draw); ctx.setLineWidth(2)
+                for (i, path) in shape.enumerated() {
+                    ctx.move(to: toView(path[0]))
+                    for p in path.dropFirst() { ctx.addLine(to: toView(p)) }
+                    if i == 0 { ctx.closePath() }
+                }
+                ctx.strokePath()
+                let label = doc.drawShape == .ellipse
+                    ? String(format: "%.0f × %.0f · %d SIDES", abs(b.x - a.x), abs(b.y - a.y), doc.ellipseSides)
+                    : String(format: "%.0f × %.0f", abs(b.x - a.x), abs(b.y - a.y))
+                let top = toView(Vec2((a.x + b.x) / 2, max(a.y, b.y)))
+                drawLabel(ctx, label, at: CGPoint(x: top.x, y: top.y + 14))
+            }
             if !drawPoints.isEmpty {
                 ctx.setStrokeColor(CGTheme.draw); ctx.setLineWidth(2)
                 ctx.move(to: toView(drawPoints[0]))
@@ -711,7 +749,8 @@ final class MapCanvasView: NSView {
         }
 
         if doc.drawTool {
-            handleDrawClick(doc: doc, double: event.clickCount == 2)
+            if doc.drawShape != .lines { handleShapeDown(doc: doc) }
+            else { handleDrawClick(doc: doc, double: event.clickCount == 2) }
             return
         }
 
@@ -748,6 +787,7 @@ final class MapCanvasView: NSView {
         let p = convert(event.locationInWindow, from: nil)
         let w = toWorld(p)
         doc.canvas.cursor = w
+        if doc.drawTool, shapeStart != nil { shapeDragged = true; needsDisplay = true; return }
         switch drag {
         case .pan(let last):
             center = center - Vec2(p.x - last.x, p.y - last.y) / scale
@@ -808,6 +848,8 @@ final class MapCanvasView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         guard let doc else { return }
+        // A dragged shape finishes on release; a click leaves it open for a second click.
+        if doc.drawTool, shapeStart != nil, shapeDragged { commitShape(doc: doc); return }
         switch drag {
         case .pending(_, let h, let additive):
             if let h {
@@ -924,6 +966,67 @@ final class MapCanvasView: NSView {
         needsDisplay = true
     }
 
+    private func handleShapeDown(doc: EditorDocument) {
+        if shapeStart == nil {
+            shapeStart = drawCursorWorld(doc)
+            shapeDragged = false
+        } else {
+            commitShape(doc: doc)
+        }
+        needsDisplay = true
+    }
+
+    /// The shape's corners: the first corner and the (snapped) pointer, squared with ⇧.
+    private func shapeCorners(doc: EditorDocument) -> (Vec2, Vec2)? {
+        guard let a = shapeStart else { return nil }
+        var b = drawCursorWorld(doc)
+        if NSEvent.modifierFlags.contains(.shift) {
+            let size = max(abs(b.x - a.x), abs(b.y - a.y))
+            b = Vec2(a.x + (b.x >= a.x ? size : -size), a.y + (b.y >= a.y ? size : -size))
+        }
+        return (a, b)
+    }
+
+    /// The outlines a shape will draw (the closed outline first, then any grid lines).
+    private func shapePaths(doc: EditorDocument) -> [[Vec2]] {
+        guard let (a, b) = shapeCorners(doc: doc), a.x != b.x, a.y != b.y else { return [] }
+        switch doc.drawShape {
+        case .lines: return []
+        case .rectangle: return [MapData.rectanglePath(a, b)]
+        case .ellipse: return [MapData.ellipsePath(a, b, sides: doc.ellipseSides)]
+        case .grid:
+            let x0 = min(a.x, b.x), x1 = max(a.x, b.x), y0 = min(a.y, b.y), y1 = max(a.y, b.y)
+            var paths = [MapData.rectanglePath(a, b)]
+            for i in 1..<max(1, doc.gridCols) {
+                let x = (x0 + (x1 - x0) * Double(i) / Double(doc.gridCols)).rounded()
+                paths.append([Vec2(x, y0), Vec2(x, y1)])
+            }
+            for j in 1..<max(1, doc.gridRows) {
+                let y = (y0 + (y1 - y0) * Double(j) / Double(doc.gridRows)).rounded()
+                paths.append([Vec2(x0, y), Vec2(x1, y)])
+            }
+            return paths
+        }
+    }
+
+    private func commitShape(doc: EditorDocument) {
+        defer { shapeStart = nil; shapeDragged = false; needsDisplay = true }
+        guard let (a, b) = shapeCorners(doc: doc), a.x != b.x, a.y != b.y else { return }
+        let defaults = doc.defaults
+        switch doc.drawShape {
+        case .lines: return
+        case .rectangle:
+            doc.edit("Draw Rectangle") { $0.draw(path: MapData.rectanglePath(a, b), closed: true, defaults: defaults) }
+        case .ellipse:
+            let pts = MapData.ellipsePath(a, b, sides: doc.ellipseSides)
+            guard pts.count >= 3 else { doc.flash("Too small for \(doc.ellipseSides) sides — draw it bigger"); return }
+            doc.edit("Draw Ellipse") { $0.draw(path: pts, closed: true, defaults: defaults) }
+        case .grid:
+            let (c, r) = (doc.gridCols, doc.gridRows)
+            doc.edit("Draw Grid") { $0.drawGrid(a, b, cols: c, rows: r, defaults: defaults) }
+        }
+    }
+
     func commitDraw(doc: EditorDocument, closed: Bool) {
         let pts = drawPoints
         drawPoints = []
@@ -941,9 +1044,16 @@ final class MapCanvasView: NSView {
         if flags.contains(.command) { super.keyDown(with: event); return }
         let shift = flags.contains(.shift)
         switch event.keyCode {
+        case 48 where doc.drawTool: // tab cycles draw shapes
+            let all = DrawShape.allCases
+            let i = all.firstIndex(of: doc.drawShape) ?? 0
+            doc.drawShape = all[(i + (shift ? all.count - 1 : 1)) % all.count]
+            drawPoints = []; shapeStart = nil
+            needsDisplay = true; return
         case 53: // esc
             if doc.placement != nil { doc.cancelPlacement() }
             else if !drawPoints.isEmpty { drawPoints = [] }
+            else if shapeStart != nil { shapeStart = nil }
             else if doc.drawTool { doc.drawTool = false }
             else if doc.isLive { doc.cancelLive(); drag = .none }
             else { doc.selectNone() }
@@ -1060,6 +1170,10 @@ final class MapCanvasView: NSView {
         case .sectors:
             if hasSel {
                 item("Make Door…") { doc.requestDoor() }
+                if doc.selection.count >= 2 {
+                    item("Join Sectors") { doc.joinSelectedSectors(merge: false) }
+                    item("Merge Sectors") { doc.joinSelectedSectors(merge: true) }
+                }
                 item("Raise Floor 8") { doc.adjustSectorHeights(floor: 8, ceiling: 0) }
                 item("Lower Floor 8") { doc.adjustSectorHeights(floor: -8, ceiling: 0) }
                 item("Raise Ceiling 8") { doc.adjustSectorHeights(floor: 0, ceiling: 8) }
@@ -1089,6 +1203,11 @@ final class MapCanvasView: NSView {
         }
         menu.addItem(.separator())
         item("Open 3D View Here") { doc.open3D(at: w) }
+        item("Test from Here") {
+            doc.camera3D = CameraMark(position: doc.snapped(w), yaw: doc.cameraMark.yaw)
+            self.needsDisplay = true
+            doc.testPlay(fromCamera: true)
+        }
         item("Move 3D Camera Here") { doc.camera3D = CameraMark(position: doc.snapped(w), yaw: doc.cameraMark.yaw); self.needsDisplay = true }
         if doc.mode == .things, doc.selection.count == 1, let t = doc.selection.first, t < doc.map.things.count {
             let th = doc.map.things[t]

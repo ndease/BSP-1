@@ -21,6 +21,7 @@ struct Viewport3DView: NSViewRepresentable {
         v.configure(map: map, resources: resources, start: startPosition, angle: startAngle)
         v.metalView.onExit = onExit
         v.metalView.doc = doc
+        doc?.liveCamera3D = { [weak v] in v?.cameraMark }
         return v
     }
 
@@ -40,10 +41,11 @@ struct Viewport3DView: NSViewRepresentable {
     static func dismantleNSView(_ v: Viewport3DContainer, coordinator: ()) {
         v.metalView.isPaused = true
         // Leave the camera marker on the 2D map where the 3D camera ended up.
-        if let r = v.metalView.renderer, let doc = v.metalView.doc {
-            let p = r.camera.position
-            let yaw = (r.camera.yaw.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
-            MainActor.assumeIsolated { doc.camera3D = CameraMark(position: Vec2(p.x, p.y), yaw: yaw) }
+        if let doc = v.metalView.doc {
+            MainActor.assumeIsolated {
+                if let m = v.cameraMark { doc.camera3D = m }
+                doc.liveCamera3D = nil
+            }
         }
     }
 }
@@ -127,6 +129,14 @@ final class Viewport3DContainer: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    /// Where the camera is now, as a mark on the 2D map.
+    var cameraMark: CameraMark? {
+        guard let r = metalView.renderer else { return nil }
+        let p = r.camera.position
+        let yaw = (r.camera.yaw.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
+        return CameraMark(position: Vec2(p.x, p.y), yaw: yaw)
+    }
 
     func configure(map: MapData, resources: ResourceManager, start: Vec2, angle: Double) {
         metalView.setup(map: map, resources: resources, start: start, angle: angle)

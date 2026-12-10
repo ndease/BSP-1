@@ -21,6 +21,7 @@ enum PickerTarget: Identifiable {
 struct InspectorView: View {
     @ObservedObject var doc: EditorDocument
     @State private var picker: PickerTarget?
+    @State private var stepSize = 8
 
     var body: some View {
         ScrollView {
@@ -31,13 +32,13 @@ struct InspectorView: View {
                     ThingPalette(doc: doc)
                     SkillBalanceSection(doc: doc)
                     ThingTypesSection(doc: doc)
-                    if doc.selection.isEmpty { mapOverview }
+                    if doc.selection.isEmpty { thingKeys }
                 } else if doc.selection.isEmpty {
                     mapOverview
                 } else {
                     switch doc.mode {
                     case .vertices: vertexInspector
-                    case .linedefs: linedefInspector
+                    case .linedefs: linedefInspector; curveSection
                     case .sectors: sectorInspector
                     case .things: thingInspector
                     }
@@ -92,6 +93,12 @@ struct InspectorView: View {
                 ScrubField(label: "Light", value: doc.defaults.light, step: 16, range: 0...255) { doc.defaults.light = $0 }
             }
             .padding(.top, 8)
+            keys
+        }
+    }
+
+    /// Keys for geometry editing (vertices, lines, sectors).
+    @ViewBuilder private var keys: some View {
 
             SectionHeader(title: "Keys")
             keyHint("V L S T", "Edit mode")
@@ -106,7 +113,21 @@ struct InspectorView: View {
             keyHint("SPACE+DRAG", "Pan")
             keyHint("H  Z", "Frame map / selection")
             keyHint("P", "Toggle texture preview")
-        }
+    }
+
+    /// Keys for working with things.
+    @ViewBuilder private var thingKeys: some View {
+        SectionHeader(title: "Keys")
+        keyHint("V L S T", "Edit mode")
+        keyHint("I", "Insert thing at pointer")
+        keyHint("DBL-CLICK", "Insert highlighted type")
+        keyHint(", .", "Rotate 45°")
+        keyHint("ARROWS", "Nudge by grid")
+        keyHint("⌘D", "Duplicate")
+        keyHint("⌘F", "Find & replace types")
+        keyHint("`", "3D view")
+        keyHint("SPACE+DRAG", "Pan")
+        keyHint("H  Z", "Frame map / selection")
     }
 
     private func keyHint(_ k: String, _ v: String) -> some View {
@@ -335,6 +356,83 @@ struct InspectorView: View {
                 let lines = doc.map.linedefs.filter { $0.tag == tag }.count
                 Readout(key: "Tagged lines", value: "\(lines)", valueColor: lines == 0 ? Theme.thingAmber : Theme.sectorGreen)
             }
+            if sel.count >= 2 { multiSectorTools }
+        }
+    }
+
+    /// Bend the selected lines into arcs.
+    private var curveSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            SectionHeader(title: "Curve")
+            VStack(spacing: 6) {
+                ScrubField(label: "Angle", value: doc.curve.degrees, step: 15, range: 1...359) { doc.curve.degrees = $0 }
+                ScrubField(label: "Pieces", value: doc.curve.segments, step: 1, range: 2...64) { doc.curve.segments = $0 }
+            }
+            HStack(spacing: 6) {
+                curveChip("OUT", on: doc.curve.outward, help: "Bulge away from the front side (a room's wall pushes outward)") { doc.curve.outward = true }
+                curveChip("IN", on: !doc.curve.outward, help: "Bulge toward the front side (a room's wall pushes inward)") { doc.curve.outward = false }
+                Spacer()
+                HardwareKey(title: "CURVE", led: Theme.accent, width: 84, height: 28) { doc.curveSelectedLines() }
+                    .onHover { doc.curvePreview = $0 }
+                    .help("Bend each selected line into a \(doc.curve.degrees)° arc of \(doc.curve.segments) lines (hover to preview)")
+            }
+            .padding(.top, 6)
+        }
+    }
+
+    private func curveChip(_ title: String, on: Bool, help: String, _ action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(Theme.mono(9, .semibold))
+                .foregroundStyle(on ? Theme.base : Theme.textDim)
+                .padding(.horizontal, 10).frame(height: 24)
+                .background(RoundedRectangle(cornerRadius: 4).fill(on ? Theme.text : Theme.raised))
+        }
+        .buttonStyle(.plain).focusEffectDisabled().help(help)
+    }
+
+    /// Join / merge and gradients, for two or more sectors (in the order they were selected).
+    @ViewBuilder private var multiSectorTools: some View {
+        let order = doc.orderedSectorSelection
+        if let first = order.first, let last = order.last {
+            SectionHeader(title: "Combine", trailing: "Keeps #\(first)")
+            HStack(spacing: 6) {
+                HardwareKey(title: "JOIN", glyph: "⌘J", width: 120, height: 30) { doc.joinSelectedSectors(merge: false) }
+                    .help("Make them one sector with #\(first)'s settings, keeping the lines between them")
+                HardwareKey(title: "MERGE", glyph: "⇧⌘J", width: 120, height: 30) { doc.joinSelectedSectors(merge: true) }
+                    .help("Make them one sector with #\(first)'s settings and remove the lines between them")
+            }
+            Text("Uses the settings of the first sector you selected (#\(first)). ⇧-click sectors in the order you want.")
+                .font(Theme.mono(8)).foregroundStyle(Theme.textFaint)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 5)
+
+            SectionHeader(title: "Gradient", trailing: "#\(first) → #\(last)")
+            VStack(spacing: 4) {
+                ForEach(SectorProperty.allCases, id: \.self) { p in
+                    let a = p.value(of: doc.map.sectors[first]), b = p.value(of: doc.map.sectors[last])
+                    HStack(spacing: 8) {
+                        MicroLabel(p.rawValue, color: Theme.textFaint).frame(width: 52, alignment: .leading)
+                        Text("\(a) → \(b)").font(Theme.mono(11)).foregroundStyle(Theme.text)
+                        Spacer()
+                        HardwareKey(title: "SPREAD", width: 64, height: 24) { doc.sectorGradient(p) }
+                            .disabled(order.count < 3)
+                            .opacity(order.count < 3 ? 0.4 : 1)
+                            .help("Step \(p.rawValue.lowercased()) evenly from \(a) to \(b) across the \(order.count) sectors")
+                    }
+                }
+            }
+            VStack(spacing: 6) {
+                ScrubField(label: "Step", value: stepSize, step: 8, range: -1024...1024) { stepSize = $0 }
+                HStack(spacing: 6) {
+                    ForEach(SectorProperty.allCases, id: \.self) { p in
+                        HardwareKey(title: "STEP \(p == .ceiling ? "CEIL" : p.rawValue.uppercased())", width: 84, height: 26) { doc.sectorStep(p, by: stepSize) }
+                            .help("Set each sector's \(p.rawValue.lowercased()) to #\(first)'s plus \(stepSize) per step")
+                    }
+                }
+            }
+            .padding(.top, 6)
+            Text("SPREAD runs from the first selected sector to the last. STEP adds the amount per sector, for stairs.")
+                .font(Theme.mono(8)).foregroundStyle(Theme.textFaint)
+                .fixedSize(horizontal: false, vertical: true).padding(.top, 5)
         }
     }
 

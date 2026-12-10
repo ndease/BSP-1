@@ -15,6 +15,19 @@ public struct EditDefaults: Hashable, Sendable {
 
 extension MapData {
 
+    // MARK: - Player start
+
+    /// Moves player 1's start to `p`, facing `angle` degrees (adds a start if there is none).
+    /// Things don't affect the nodes, so compiled nodes stay valid.
+    public mutating func movePlayerStart(to p: Vec2, angle: Double) {
+        let a = ((Int(angle.rounded()) % 360) + 360) % 360
+        if let i = things.firstIndex(where: { $0.type == 1 }) {
+            things[i].x = p.x.rounded(); things[i].y = p.y.rounded(); things[i].angle = a
+        } else {
+            things.append(Thing(x: p.x.rounded(), y: p.y.rounded(), angle: a, type: 1))
+        }
+    }
+
     // MARK: - Basic insertion
 
     /// Returns an existing vertex at exactly p, or creates one.

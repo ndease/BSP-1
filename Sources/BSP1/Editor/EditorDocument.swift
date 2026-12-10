@@ -44,6 +44,21 @@ struct UndoEntry {
     var wad: WadFile? = nil
 }
 
+enum DrawShape: String, CaseIterable, Identifiable {
+    case lines = "Lines", rectangle = "Rect", ellipse = "Ellipse", grid = "Grid"
+    var id: String { rawValue }
+}
+
+/// How Curve Lines bends each selected line.
+struct CurveSettings: Equatable {
+    var degrees = 90
+    var segments = 8
+    /// Bulge away from the line's front side (so a room's wall pushes outward).
+    var outward = true
+    /// Signed angle for `MapData.curve`: positive bulges left of v1→v2, away from the front.
+    var signedDegrees: Double { Double(outward ? degrees : -degrees) }
+}
+
 /// The 3D camera's place on the map: position and facing (degrees, Doom convention).
 struct CameraMark: Equatable {
     var position: Vec2
@@ -63,7 +78,18 @@ struct CameraMark: Equatable {
     // Editing state
     @Published var map: MapData { didSet { version &+= 1 } }
     @Published var mode: EditMode = .linedefs
-    @Published var selection = Set<Int>()
+    @Published var selection = Set<Int>() { didSet { syncSelectionOrder() } }
+    /// The selection in the order it was made (click order; a box adds its items by index).
+    /// Join keeps the first sector's settings, and gradients run from first to last.
+    private(set) var selectionOrder: [Int] = []
+
+    private func syncSelectionOrder() {
+        selectionOrder.removeAll { !selection.contains($0) }
+        if selectionOrder.count != selection.count {
+            let known = Set(selectionOrder)
+            selectionOrder += selection.subtracting(known).sorted()
+        }
+    }
     @Published var drawTool = false
     @Published var gridSize: Int = Preferences.defaultGrid { didSet { Preferences.defaultGrid = gridSize } }
     @Published var snap = true
@@ -76,11 +102,22 @@ struct CameraMark: Equatable {
     let canvas = CanvasState()
     let paint = Paint3DState()
     @Published var showDoorSheet = false
+    @Published var showFind = false
+    /// Settings for Curve Lines, and whether to preview the curve on the map.
+    @Published var curve = CurveSettings()
+    @Published var curvePreview = false
+    /// What the draw tool draws: lines point by point, or a shape dragged corner to corner.
+    @Published var drawShape: DrawShape = .lines
+    @Published var ellipseSides = 16
+    @Published var gridCols = 4
+    @Published var gridRows = 4
     /// Geometry picked up for placement (paste or prefab); follows the pointer until clicked down.
     @Published var placement: MapFragment?
     /// Where the 3D view opens, shown as a camera marker on the map. Leaving the 3D view writes
     /// the camera back here, so the marker shows where you were. nil = not placed yet.
     @Published var camera3D: CameraMark?
+    /// Set by the open 3D view: reads where its camera is right now.
+    var liveCamera3D: (() -> CameraMark?)?
     /// Set to ask the sidebar to switch to the prefab library.
     @Published var showPrefabs = false
     var doorStyle = DoorStyle()
@@ -411,6 +448,58 @@ struct CameraMark: Equatable {
         }
     }
 
+    // MARK: - Curves
+
+    /// Bends every selected linedef into an arc using `curve`, then selects the pieces.
+    func curveSelectedLines() {
+        guard mode == .linedefs, !selection.isEmpty else { flash("Select lines to curve"); return }
+        let lines = selection.filter { $0 < map.linedefs.count }.sorted()
+        let c = curve
+        var pieces: [Int] = []
+        edit("Curve Lines") { m in for l in lines { pieces += m.curve(linedef: l, degrees: c.signedDegrees, segments: c.segments) } }
+        curvePreview = false
+        selection = Set(pieces)
+        flash("Curved \(lines.count) line\(lines.count == 1 ? "" : "s") · \(c.degrees)° in \(c.segments) pieces")
+    }
+
+    // MARK: - Sector tools
+
+    /// Selected sectors in the order they were picked.
+    var orderedSectorSelection: [Int] {
+        mode == .sectors ? selectionOrder.filter { $0 < map.sectors.count } : []
+    }
+
+    /// Joins (or merges, removing the lines between) the selected sectors into the first one picked.
+    func joinSelectedSectors(merge: Bool) {
+        let order = orderedSectorSelection
+        guard order.count >= 2, let first = order.first else {
+            flash("Select two or more sectors to \(merge ? "merge" : "join")")
+            return
+        }
+        var keeper: Int?
+        let before = map.linedefs.count
+        edit(merge ? "Merge Sectors" : "Join Sectors") { keeper = $0.joinSectors(order, merge: merge) }
+        guard let keeper else { return }
+        selection = [keeper]
+        let removed = before - map.linedefs.count
+        flash("\(merge ? "Merged" : "Joined") \(order.count) sectors using #\(first)'s settings"
+              + (merge ? " · removed \(removed) line\(removed == 1 ? "" : "s") between them" : ""))
+    }
+
+    /// Spreads floor, ceiling or light evenly from the first selected sector to the last.
+    func sectorGradient(_ p: SectorProperty) {
+        let order = orderedSectorSelection
+        guard order.count >= 3 else { flash("Select three or more sectors for a gradient"); return }
+        edit("\(p.rawValue) Gradient") { $0.gradient(order, p) }
+    }
+
+    /// Steps floor, ceiling or light by a fixed amount per sector, in selection order.
+    func sectorStep(_ p: SectorProperty, by step: Int) {
+        let order = orderedSectorSelection
+        guard order.count >= 2 else { flash("Select two or more sectors to step"); return }
+        edit("\(p.rawValue) Steps") { $0.step(order, p, by: step) }
+    }
+
     func insertThing(at p: Vec2, type: Int? = nil) {
         let t = type ?? lastThingType
         let pt = snapped(p)
@@ -646,12 +735,15 @@ struct CameraMark: Equatable {
     // MARK: - Saving
 
     /// Builds nodes if needed and returns the WAD to write.
-    func preparedWad() -> WadFile {
+    /// `playerStart` moves player 1's start in the written copy only (for test runs).
+    func preparedWad(playerStart: CameraMark? = nil) -> WadFile {
         var out = wad
         if map.compiled == nil {
             map.compiled = NodeBuilder.build(map)
         }
-        DoomMapCodec.store(map, in: &out)
+        var current = map
+        if let s = playerStart { current.movePlayerStart(to: s.position, angle: s.yaw) }
+        DoomMapCodec.store(current, in: &out)
         // Rebuild any other modified maps that were stashed without nodes.
         for entry in DoomMapCodec.maps(in: out) where modifiedMaps.contains(entry.name) && entry.name != map.name {
             if var m = try? DoomMapCodec.read(entry, from: out), m.compiled == nil {
@@ -660,9 +752,11 @@ struct CameraMark: Equatable {
             }
         }
         if out.kind == .iwad {
-            // Never write an IWAD: export just the modified maps as a PWAD.
+            // Never write an IWAD: export just the modified maps as a PWAD. A test run from the
+            // camera also needs the current map, edited or not, to carry the moved start.
             var p = WadFile(kind: .pwad)
-            for entry in DoomMapCodec.maps(in: out) where modifiedMaps.contains(entry.name) {
+            for entry in DoomMapCodec.maps(in: out)
+            where modifiedMaps.contains(entry.name) || (playerStart != nil && entry.name == map.name) {
                 p.lumps.append(contentsOf: out.lumps[DoomMapCodec.lumpRange(of: entry, in: out)])
             }
             // Imported textures, flats and sprites travel with the exported maps.
@@ -746,13 +840,20 @@ struct CameraMark: Equatable {
         return nil
     }
 
-    func testPlay() {
+    /// Plays the map. With `fromCamera`, the player starts at the 3D camera marker instead of
+    /// player 1's start; the map itself is left alone.
+    func testPlay(fromCamera: Bool = false) {
         guard let port = Preferences.sourcePortPath else {
             flash("No source port found — set one in Settings")
             return
         }
         guard let iwad = iwadURL else { flash("No IWAD configured — set one in Settings"); return }
-        var out = preparedWad()
+        let start: CameraMark? = fromCamera ? (liveCamera3D?() ?? cameraMark) : nil
+        if let start, map.sector(at: start.position) == nil {
+            flash("The 3D camera is outside the map — move it into a room first")
+            return
+        }
+        var out = preparedWad(playerStart: start)
         if out.kind == .iwad { out.kind = .pwad }
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("bsp1-test-\(map.name).wad")
         do { try out.write(to: tmp) } catch { flash("Couldn't write test WAD"); return }
@@ -769,7 +870,7 @@ struct CameraMark: Equatable {
             let portName = URL(fileURLWithPath: port).lastPathComponent
             flash(warp == nil
                   ? "Launched \(portName) — it can't start on a map named \(n), so pick it from its menu or rename it MAPxx / ExMy"
-                  : "Launched \(portName) → \(n)")
+                  : "Launched \(portName) → \(n)\(start == nil ? "" : " from the 3D camera")")
         } catch {
             flash("Failed to launch \(port)")
         }

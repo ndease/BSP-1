@@ -17,6 +17,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.appearance = NSAppearance(named: .darkAqua)
         UserDefaults.standard.set(false, forKey: "NSFullScreenMenuItemEverywhere")
+        // Dictation and Emoji & Symbols don't belong in a map editor's Edit menu.
+        UserDefaults.standard.set(true, forKey: "NSDisabledDictationMenuItem")
+        UserDefaults.standard.set(true, forKey: "NSDisabledCharacterPaletteMenuItem")
     }
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.activate(ignoringOtherApps: true)
@@ -25,7 +28,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let args = CommandLine.arguments.dropFirst().filter { $0.lowercased().hasSuffix(".wad") }
         for a in args where !PendingOpen.shared.urls.contains(URL(fileURLWithPath: a)) { PendingOpen.shared.urls.append(URL(fileURLWithPath: a)) }
         ensureWindow()
-        MainActor.assumeIsolated { DebugSnapshot.runIfRequested() }
+        MainActor.assumeIsolated {
+            EditMenuCleaner.start()
+            DebugSnapshot.runIfRequested()
+        }
     }
     func application(_ application: NSApplication, open urls: [URL]) {
         PendingOpen.shared.urls.append(contentsOf: urls)
@@ -50,6 +56,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
+/// macOS adds AutoFill, Start Dictation and Emoji & Symbols to every Edit menu, and SwiftUI
+/// rebuilds the menu as commands change, so strip them whenever items are added.
+@MainActor enum EditMenuCleaner {
+    private static var pending = false
+    private static let systemActions: Set<String> = ["startDictation:", "orderFrontCharacterPalette:"]
+
+    static func start() {
+        clean()
+        NotificationCenter.default.addObserver(forName: NSMenu.didAddItemNotification, object: nil, queue: .main) { _ in
+            MainActor.assumeIsolated { scheduleClean() }
+        }
+    }
+
+    private static func scheduleClean() {
+        guard !pending else { return }
+        pending = true
+        DispatchQueue.main.async { pending = false; clean() }
+    }
+
+    private static func isSystemItem(_ i: NSMenuItem) -> Bool {
+        if let a = i.action, systemActions.contains(NSStringFromSelector(a)) { return true }
+        // AutoFill: a submenu of "insert from Contacts / Passwords / Credit Cards" commands.
+        if let sub = i.submenu, !sub.items.isEmpty,
+           sub.items.allSatisfy({ $0.action.map { NSStringFromSelector($0).hasPrefix("_handleInsertFrom") } ?? false }) {
+            return true
+        }
+        return false
+    }
+
+    static func clean() {
+        guard let edit = NSApp.mainMenu?.items.first(where: { $0.title == "Edit" })?.submenu else { return }
+        for i in edit.items.reversed() where isSystemItem(i) { edit.removeItem(i) }
+        // Tidy separators left behind: none at the end, none doubled.
+        while let last = edit.items.last, last.isSeparatorItem { edit.removeItem(last) }
+        var prevSeparator = false
+        for i in edit.items {
+            if i.isSeparatorItem && prevSeparator { edit.removeItem(i) } else { prevSeparator = i.isSeparatorItem }
+        }
+    }
 }
 
 /// Creates editor windows directly through AppKit (used for New Window and file-open launches).
@@ -283,6 +330,10 @@ struct EditorCommands: Commands {
             Button("Duplicate") { doc?.duplicateSelection() }.keyboardShortcut("d")
             Button("Delete") { doc?.deleteSelection() }
         }
+        CommandGroup(replacing: .textEditing) {
+            Button("Find & Replace…") { doc?.show3D = false; doc?.showFind = true }
+                .keyboardShortcut("f")
+        }
         CommandMenu("Map") {
             ForEach(EditMode.allCases) { m in
                 Button(m.title) { doc?.setMode(m) }
@@ -299,7 +350,18 @@ struct EditorCommands: Commands {
             Button("Save Selection as Prefab…") { doc?.saveSelectionAsPrefab() }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
             Divider()
+            Button("Join Sectors") { doc?.joinSelectedSectors(merge: false) }
+                .keyboardShortcut("j")
+            Button("Merge Sectors") { doc?.joinSelectedSectors(merge: true) }
+                .keyboardShortcut("j", modifiers: [.command, .shift])
+            Menu("Sector Gradient") {
+                ForEach(SectorProperty.allCases, id: \.self) { p in
+                    Button(p.rawValue) { doc?.sectorGradient(p) }
+                }
+            }
+            Divider()
             Button("Flip Linedefs") { doc?.flipLinedefs() }
+            Button("Curve Lines") { doc?.curveSelectedLines() }
             Button("Split Linedefs") { doc?.splitSelectedLinedefs() }
             Button("Zoom to Selection") { doc?.focusOnSelection() }
             Button("Frame Map") { doc?.frameRequest &+= 1 }.keyboardShortcut("0")
@@ -313,6 +375,8 @@ struct EditorCommands: Commands {
             .keyboardShortcut("b")
             Button("Test in Source Port") { doc?.testPlay() }
                 .keyboardShortcut("r")
+            Button("Test from 3D Camera") { doc?.testPlay(fromCamera: true) }
+                .keyboardShortcut("r", modifiers: [.command, .option])
             Divider()
             Button("Choose IWAD…") { SetupModel.shared.browseIWAD() }
             Button("Choose Source Port…") { SetupModel.shared.browsePort() }

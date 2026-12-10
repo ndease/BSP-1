@@ -15,6 +15,8 @@ import BSPCore
         if let j = args.firstIndex(of: "--door-demo"), j + 1 < args.count {
             doorDemo(to: args[j + 1]); NSApp.terminate(nil); return
         }
+        if args.contains("--check-camera-start") { checkCameraStart(); return }
+        if args.contains("--print-edit-menu") { printEditMenu(); return }
         guard let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count else { return }
         let out = URL(fileURLWithPath: args[i + 1])
         func value(_ flag: String) -> String? {
@@ -35,6 +37,29 @@ import BSPCore
                 if args.contains("--offset") { doc.paint.tool = .offset }
                 if let n = value("--floor3d").flatMap(Int.init) { doc.paint.selection = [.floor(sector: n)] }
                 if args.contains("--prefabs") { doc.showPrefabs = true }
+                if args.contains("--find") { doc.showFind = true }
+                if let list = value("--select-many") {
+                    for i in list.split(separator: ",").compactMap({ Int($0) }) { doc.selection.insert(i) }
+                    doc.focusOnSelection()
+                }
+                if args.contains("--curve-preview") { doc.curvePreview = true }
+                if let shape = value("--shape").flatMap({ name in DrawShape.allCases.first { $0.rawValue.lowercased() == name } }) {
+                    doc.drawTool = true
+                    doc.drawShape = shape
+                    if let canvas = findCanvas(), let p1 = doc.map.things.first(where: { $0.type == 1 }) {
+                        canvas.shapeStart = p1.point + Vec2(-192, 64)
+                        doc.canvas.cursor = p1.point + Vec2(192, 320)
+                    }
+                    // Is the canvas still what a click in the middle of the map hits (once the
+                    // draw overlay is showing)?
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                    if let w = NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible }), let c = findCanvas() {
+                        let mid = c.convert(NSPoint(x: c.bounds.midX, y: c.bounds.midY), to: nil)
+                        let hit = w.contentView?.superview?.hitTest(mid) ?? w.contentView?.hitTest(mid)
+                        print("hit-test: canvas centre → \(hit.map { String(describing: type(of: $0)) } ?? "nothing")")
+                    }
+                    }
+                }
                 if let n = value("--place").flatMap(Int.init), n < Prefabs.builtIn.count,
                    let p1 = doc.map.things.first(where: { $0.type == 1 }), let sec = doc.map.sector(at: p1.point) {
                     doc.setMode(.sectors)
@@ -159,6 +184,47 @@ import BSPCore
         guard let img = Renderer3D.snapshot(map: m, resources: res, position: Vec2(200, 118), angle: 6, size: CGSize(width: 960, height: 600)) else { return }
         let rep = NSBitmapImageRep(cgImage: img)
         try? rep.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path))
+    }
+
+    /// `BSP1 file.wad --check-camera-start`: prints player 1's start in the test WAD that
+    /// Play from 3D Camera would write, with the camera 64 units off the real start.
+    static func checkCameraStart() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            guard let doc = ActiveWorkspace.shared.workspace?.doc,
+                  let p1 = doc.map.things.first(where: { $0.type == 1 }) else { print("check: no doc"); exit(1) }
+            doc.camera3D = CameraMark(position: p1.point + Vec2(64, 0), yaw: 180)
+            let out = doc.preparedWad(playerStart: doc.cameraMark)
+            let entry = DoomMapCodec.maps(in: out).first { $0.name == doc.map.name }
+            let start = entry.flatMap { try? DoomMapCodec.read($0, from: out) }?.things.first { $0.type == 1 }
+            print("check: map \(doc.map.name) real start \(Int(p1.x)),\(Int(p1.y)) \(p1.angle)° → test WAD start",
+                  start.map { "\(Int($0.x)),\(Int($0.y)) \($0.angle)°" } ?? "MISSING")
+            exit(start == nil ? 1 : 0)
+        }
+    }
+
+    static func findCanvas() -> MapCanvasView? {
+        func search(_ v: NSView) -> MapCanvasView? {
+            if let c = v as? MapCanvasView { return c }
+            for s in v.subviews { if let c = search(s) { return c } }
+            return nil
+        }
+        for w in NSApp.windows { if let v = w.contentView, let c = search(v) { return c } }
+        return nil
+    }
+
+    /// `BSP1 --print-edit-menu`: lists the Edit menu's items and actions, then quits.
+    static func printEditMenu() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+            let edit = NSApp.mainMenu?.items.first { $0.title == "Edit" }?.submenu
+            func dump(_ m: NSMenu?, _ indent: String) {
+                for i in m?.items ?? [] {
+                    print("menu:", indent + (i.isSeparatorItem ? "———" : i.title), i.action.map { NSStringFromSelector($0) } ?? "")
+                    if let sub = i.submenu { dump(sub, indent + "  ") }
+                }
+            }
+            dump(edit, "")
+            exit(0)
+        }
     }
 
     static func capture(to url: URL) {
