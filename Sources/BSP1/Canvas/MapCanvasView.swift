@@ -59,6 +59,8 @@ final class MapCanvasView: NSView {
     var drag: DragState = .none
     var drawPoints: [Vec2] = []
     var spaceDown = false
+    /// Thing type being dragged in from the thing palette, drawn as a ghost under the pointer.
+    var dropThingType: Int?
 
     // Caches
     private var sectorPathVersion = -1
@@ -73,6 +75,7 @@ final class MapCanvasView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer?.drawsAsynchronously = true
+        registerForDraggedTypes([.string])
     }
     required init?(coder: NSCoder) { fatalError() }
 
@@ -142,6 +145,34 @@ final class MapCanvasView: NSView {
         drawThings(ctx, doc: doc)
         drawOverlays(ctx, doc: doc)
         drawPlacement(ctx, doc: doc)
+        if let t = dropThingType { drawThingGhost(ctx, type: t, angle: 90, at: doc.snapped(doc.canvas.cursor), doc: doc) }
+    }
+
+    /// A translucent thing (sprite, footprint and facing) showing where it will land.
+    private func drawThingGhost(_ ctx: CGContext, type: Int, angle: Int, at w: Vec2, doc: EditorDocument) {
+        let def = GameConfig.thing(type)
+        let c = toView(w)
+        let r = max(6, CGFloat(Double(def.radius) * scale))
+        let rect = CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2)
+        ctx.setFillColor(def.category.color.withAlphaComponent(0.18).cgColor)
+        ctx.fill(rect)
+        if r > 8, let sprite = def.sprite, let img = ImageCache.shared.sprite(sprite, doc.resources) {
+            let iw = CGFloat(img.width), ih = CGFloat(img.height)
+            let s = min(rect.width * 0.95 / iw, rect.height * 0.95 / ih)
+            ctx.saveGState()
+            ctx.setAlpha(0.75)
+            ctx.interpolationQuality = .none
+            ctx.draw(img, in: CGRect(x: c.x - iw * s / 2, y: c.y - ih * s / 2, width: iw * s, height: ih * s))
+            ctx.restoreGState()
+        }
+        ctx.setStrokeColor(CGTheme.draw)
+        ctx.setLineWidth(1.5)
+        ctx.setLineDash(phase: 0, lengths: [4, 3])
+        ctx.stroke(rect)
+        ctx.setLineDash(phase: 0, lengths: [])
+        let ang = Double(angle) * .pi / 180
+        ctx.move(to: c); ctx.addLine(to: CGPoint(x: c.x + cos(ang) * r, y: c.y + sin(ang) * r))
+        ctx.strokePath()
     }
 
     /// Ghost of geometry being placed (paste / prefab), centred on the snapped pointer.
@@ -161,7 +192,7 @@ final class MapCanvasView: NSView {
         ctx.setLineDash(phase: 0, lengths: [])
         // Light tint over the footprint so it reads as "held".
         let b = f.bounds
-        if !b.isEmpty {
+        if !b.isEmpty && !f.linedefs.isEmpty {   // things alone are drawn as ghosts below
             let a = toView(Vec2(b.minX + off.x, b.minY + off.y)), c = toView(Vec2(b.maxX + off.x, b.maxY + off.y))
             let r = CGRect(x: min(a.x, c.x), y: min(a.y, c.y), width: abs(c.x - a.x), height: abs(c.y - a.y))
             ctx.setFillColor(NSColor(hex: 0xFF5A1F, alpha: 0.05).cgColor); ctx.fill(r.insetBy(dx: -6, dy: -6))
@@ -173,10 +204,8 @@ final class MapCanvasView: NSView {
             ctx.strokePath()
             drawLabel(ctx, f.name == "Selection" ? "PASTE" : f.name.uppercased(), at: CGPoint(x: r.midX, y: r.maxY + 12))
         }
-        ctx.setFillColor(CGTheme.draw)
         for t in f.things {
-            let v = toView(Vec2(t.x + off.x, t.y + off.y))
-            ctx.fillEllipse(in: CGRect(x: v.x - 4, y: v.y - 4, width: 8, height: 8))
+            drawThingGhost(ctx, type: t.type, angle: t.angle, at: Vec2(t.x + off.x, t.y + off.y), doc: doc)
         }
     }
 
@@ -543,6 +572,32 @@ final class MapCanvasView: NSView {
         // Snap onto a linedef if close, otherwise to grid.
         let g = doc.snapped(w)
         return g
+    }
+
+    // MARK: - Drag and drop (thing palette)
+
+    private func dropUpdate(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard let doc, let t = ThingDrag.type(from: sender.draggingPasteboard.string(forType: .string)) else {
+            if dropThingType != nil { dropThingType = nil; needsDisplay = true }
+            return []
+        }
+        dropThingType = t
+        doc.canvas.cursor = toWorld(convert(sender.draggingLocation, from: nil))
+        needsDisplay = true
+        return .copy
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { dropUpdate(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { dropUpdate(sender) }
+    override func draggingExited(_ sender: NSDraggingInfo?) { dropThingType = nil; needsDisplay = true }
+    override func draggingEnded(_ sender: NSDraggingInfo) { dropThingType = nil; needsDisplay = true }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        defer { dropThingType = nil; needsDisplay = true }
+        guard let doc, let t = ThingDrag.type(from: sender.draggingPasteboard.string(forType: .string)) else { return false }
+        doc.insertThing(at: toWorld(convert(sender.draggingLocation, from: nil)), type: t)
+        window?.makeFirstResponder(self)
+        return true
     }
 
     // MARK: - Mouse

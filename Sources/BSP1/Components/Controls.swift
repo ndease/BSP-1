@@ -114,6 +114,30 @@ struct SectionHeader: View {
     }
 }
 
+/// A section header that folds its section away when clicked.
+struct FoldHeader: View {
+    var title: String
+    var trailing: String?
+    @Binding var open: Bool
+    var body: some View {
+        Button { withAnimation(.easeOut(duration: 0.15)) { open.toggle() } } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 7, weight: .bold)).foregroundStyle(Theme.textFaint)
+                    .rotationEffect(.degrees(open ? 90 : 0))
+                MicroLabel(title, color: Theme.textDim)
+                Rectangle().fill(Theme.hairline).frame(height: 0.5)
+                if let trailing { MicroLabel(trailing, color: Theme.textFaint) }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .focusEffectDisabled()
+        .padding(.top, 14)
+        .padding(.bottom, 6)
+    }
+}
+
 /// Numeric field you can type into, nudge with − / +, or scrub by dragging its label.
 struct ScrubField: View {
     var label: String

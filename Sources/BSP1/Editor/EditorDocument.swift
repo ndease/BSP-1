@@ -404,12 +404,34 @@ struct UndoEntry {
     func insertThing(at p: Vec2, type: Int? = nil) {
         let t = type ?? lastThingType
         let pt = snapped(p)
-        edit("Insert Thing") { $0.things.append(Thing(x: pt.x, y: pt.y, angle: 90, type: t)) }
+        noteThingType(t)
+        edit("Insert \(GameConfig.thing(t).name)") { $0.things.append(Thing(x: pt.x, y: pt.y, angle: 90, type: t)) }
         if mode != .things { mode = .things }
         selection = [map.things.count - 1]
     }
 
-    var lastThingType: Int = 3001
+    /// The type double-click inserts, and the one the thing palette highlights.
+    @Published var lastThingType: Int = 3001
+    /// Most recently used thing types, newest first.
+    @Published private(set) var recentThingTypes: [Int] = []
+
+    func noteThingType(_ t: Int) {
+        lastThingType = t
+        recentThingTypes.removeAll { $0 == t }
+        recentThingTypes.insert(t, at: 0)
+        if recentThingTypes.count > 8 { recentThingTypes.removeLast(recentThingTypes.count - 8) }
+    }
+
+    /// Picks a thing up so it follows the pointer until clicked down (⌥-click places several).
+    func pickUpThing(_ t: Int) {
+        noteThingType(t)
+        show3D = false
+        drawTool = false
+        var f = MapFragment(name: GameConfig.thing(t).name)
+        f.things = [Thing(x: 0, y: 0, angle: 90, type: t)]
+        beginPlacement(f)
+        flash("Click to place \(f.name) · ⌥-click to place several · R rotate · Esc cancel")
+    }
 
     func duplicateSelection() {
         guard mode == .things, !selection.isEmpty else { return }

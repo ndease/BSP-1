@@ -44,6 +44,14 @@ import BSPCore
                     doc.canvas.cursor = p1.point + Vec2(0, 128)
                     doc.beginPlacement(Prefabs.builtIn[n])
                 }
+                if let r = value("--recent") { for t in r.split(separator: ",").compactMap({ Int($0) }).reversed() { doc.noteThingType(t) } }
+                if let t = value("--pickup").flatMap(Int.init), let p1 = doc.map.things.first(where: { $0.type == 1 }) {
+                    doc.setMode(.things)
+                    doc.selection = []
+                    doc.focusRequest = Rect(minX: p1.x - 256, minY: p1.y - 256, maxX: p1.x + 256, maxY: p1.y + 256)
+                    doc.canvas.cursor = p1.point + Vec2(64, 64)
+                    doc.pickUpThing(t)
+                }
                 if args.contains("--paint") {
                     doc.paint.recentWalls = ["STARTAN3", "BIGDOOR2", "COMPBLUE", "SUPPORT3"]
                     doc.paint.recentFlats = ["FLOOR4_8", "NUKAGE1"]

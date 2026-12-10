@@ -26,7 +26,13 @@ struct InspectorView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
-                if doc.selection.isEmpty {
+                if doc.mode == .things {
+                    if !doc.selection.isEmpty { thingInspector }
+                    ThingPalette(doc: doc)
+                    SkillBalanceSection(doc: doc)
+                    ThingTypesSection(doc: doc)
+                    if doc.selection.isEmpty { mapOverview }
+                } else if doc.selection.isEmpty {
                     mapOverview
                 } else {
                     switch doc.mode {
@@ -399,6 +405,7 @@ struct InspectorView: View {
                     doc.edit("Thing Y") { m in for i in sel { m.things[i].y = Double(v) } }
                 }
             }
+
         }
     }
 
@@ -440,7 +447,7 @@ struct InspectorView: View {
             }
         case .thingType:
             ThingPicker(resources: doc.resources, current: common(sel.compactMap { $0 < doc.map.things.count ? doc.map.things[$0].type : nil })) { t in
-                doc.lastThingType = t
+                doc.noteThingType(t)
                 doc.edit("Thing Type") { m in for i in sel where i < m.things.count { m.things[i].type = t } }
             }
         case .special:
