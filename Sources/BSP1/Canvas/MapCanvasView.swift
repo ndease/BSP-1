@@ -55,6 +55,8 @@ final class MapCanvasView: NSView {
         case box(start: Vec2, current: Vec2, additive: Bool)
         case move(anchor: Vec2, grabWorld: Vec2)
         case pan(last: NSPoint)
+        case camera(grab: Vec2)      // moving the 3D camera marker
+        case cameraAim               // turning it
     }
     var drag: DragState = .none
     var drawPoints: [Vec2] = []
@@ -144,8 +146,82 @@ final class MapCanvasView: NSView {
         drawVertices(ctx, doc: doc)
         drawThings(ctx, doc: doc)
         drawOverlays(ctx, doc: doc)
+        drawCameraMark(ctx, doc: doc)
         drawPlacement(ctx, doc: doc)
         if let t = dropThingType { drawThingGhost(ctx, type: t, angle: 90, at: doc.snapped(doc.canvas.cursor), doc: doc) }
+    }
+
+    // MARK: 3D camera marker
+
+    private static let cameraBodyRadius: CGFloat = 8
+    private static let cameraAimLength: CGFloat = 34
+
+    private func cameraAimPoint(_ c: CGPoint, yaw: Double) -> CGPoint {
+        let a = yaw * .pi / 180
+        return CGPoint(x: c.x + cos(a) * Self.cameraAimLength, y: c.y + sin(a) * Self.cameraAimLength)
+    }
+
+    /// What part of the camera marker, if any, is under a view point.
+    private enum CameraHit { case body, aim }
+    private func cameraHit(at p: NSPoint, doc: EditorDocument) -> CameraHit? {
+        let m = doc.cameraMark
+        let c = toView(m.position)
+        let tip = cameraAimPoint(c, yaw: m.yaw)
+        if hypot(p.x - tip.x, p.y - tip.y) <= 7 { return .aim }
+        guard hypot(p.x - c.x, p.y - c.y) <= Self.cameraBodyRadius + 3 else { return nil }
+        // The marker starts on player 1's start: in Things mode a thing underneath wins, and
+        // the camera can still be turned by its knob or moved from the right-click menu.
+        if doc.mode == .things, hit(at: toWorld(p)) != nil { return nil }
+        return .body
+    }
+
+    /// Where the 3D view opens (and where it was left): a camera with its field of view.
+    private func drawCameraMark(_ ctx: CGContext, doc: EditorDocument) {
+        let m = doc.cameraMark
+        let c = toView(m.position)
+        guard bounds.insetBy(dx: -200, dy: -200).contains(c) else { return }
+        let a = m.yaw * .pi / 180
+        let accent = NSColor(hex: 0xFF5A1F)
+        let active: Bool = { if case .camera = drag { return true }; if case .cameraAim = drag { return true }; return false }()
+
+        // Field of view (90°), fading out.
+        let reach = max(70, min(220, 256 * scale))
+        let cone = CGMutablePath()
+        cone.move(to: c)
+        cone.addArc(center: c, radius: reach, startAngle: a - .pi / 4, endAngle: a + .pi / 4, clockwise: false)
+        cone.closeSubpath()
+        ctx.saveGState()
+        ctx.addPath(cone); ctx.clip()
+        let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                              colors: [accent.withAlphaComponent(active ? 0.32 : 0.22).cgColor, accent.withAlphaComponent(0).cgColor] as CFArray,
+                              locations: [0, 1])!
+        ctx.drawRadialGradient(grad, startCenter: c, startRadius: 0, endCenter: c, endRadius: reach, options: [])
+        ctx.restoreGState()
+        ctx.setStrokeColor(accent.withAlphaComponent(0.45).cgColor)
+        ctx.setLineWidth(1)
+        for e in [a - .pi / 4, a + .pi / 4] {
+            ctx.move(to: c); ctx.addLine(to: CGPoint(x: c.x + cos(e) * reach * 0.6, y: c.y + sin(e) * reach * 0.6))
+        }
+        ctx.strokePath()
+
+        // Aim handle: a line to a small knob you can drag to turn the camera.
+        let tip = cameraAimPoint(c, yaw: m.yaw)
+        ctx.setStrokeColor(accent.cgColor)
+        ctx.setLineWidth(2)
+        ctx.move(to: c); ctx.addLine(to: tip); ctx.strokePath()
+        ctx.setFillColor(CGTheme.canvas)
+        ctx.fillEllipse(in: CGRect(x: tip.x - 4, y: tip.y - 4, width: 8, height: 8))
+        ctx.setLineWidth(1.5)
+        ctx.strokeEllipse(in: CGRect(x: tip.x - 4, y: tip.y - 4, width: 8, height: 8))
+
+        // Body.
+        let r = Self.cameraBodyRadius
+        ctx.setFillColor(accent.cgColor)
+        ctx.fillEllipse(in: CGRect(x: c.x - r, y: c.y - r, width: r * 2, height: r * 2))
+        ctx.setStrokeColor(CGTheme.canvas)
+        ctx.setLineWidth(2)
+        ctx.strokeEllipse(in: CGRect(x: c.x - r + 3, y: c.y - r + 3, width: r * 2 - 6, height: r * 2 - 6))
+        drawLabel(ctx, doc.camera3D == nil ? "3D START" : "3D CAMERA", at: CGPoint(x: c.x, y: c.y - r - 12))
     }
 
     /// A translucent thing (sprite, footprint and facing) showing where it will land.
@@ -610,6 +686,7 @@ final class MapCanvasView: NSView {
         doc.canvas.hoverSector = doc.map.sector(at: w)
         let h = doc.drawTool ? nil : hit(at: w)
         if h != doc.canvas.hover { doc.canvas.hover = h }
+        updateCursor()
         needsDisplay = true
     }
 
@@ -638,6 +715,8 @@ final class MapCanvasView: NSView {
             return
         }
 
+        if cameraMouseDown(event, at: p, doc: doc) { return }
+
         if event.clickCount == 2 {
             if doc.mode == .things && hit(at: w) == nil { doc.insertThing(at: w) }
             else if doc.mode == .sectors || doc.mode == .linedefs, hit(at: w) != nil { /* inspector already shows */ }
@@ -646,6 +725,22 @@ final class MapCanvasView: NSView {
         let h = hit(at: w)
         let additive = event.modifierFlags.contains(.shift) || event.modifierFlags.contains(.command)
         drag = .pending(start: p, hit: h, additive: additive)
+    }
+
+    /// Clicks on the 3D camera marker: drag the body to move it, the knob to turn it,
+    /// double-click to open the 3D view there. Returns true if the click was the marker's.
+    private func cameraMouseDown(_ event: NSEvent, at p: NSPoint, doc: EditorDocument) -> Bool {
+        guard let part = cameraHit(at: p, doc: doc) else { return false }
+        if event.clickCount == 2 { doc.open3D(); return true }
+        let m = doc.cameraMark
+        doc.camera3D = m
+        switch part {
+        case .body: drag = .camera(grab: toWorld(p) - m.position)
+        case .aim: drag = .cameraAim
+        }
+        NSCursor.closedHand.set()
+        needsDisplay = true
+        return true
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -675,6 +770,20 @@ final class MapCanvasView: NSView {
             }
         case .box(let s, _, let additive):
             drag = .box(start: s, current: w, additive: additive)
+            needsDisplay = true
+        case .camera(let grab):
+            let raw = w - grab
+            let pos = event.modifierFlags.contains(.option) ? Vec2(raw.x.rounded(), raw.y.rounded()) : doc.snapped(raw)
+            doc.camera3D = CameraMark(position: pos, yaw: doc.cameraMark.yaw)
+            needsDisplay = true
+        case .cameraAim:
+            let c = doc.cameraMark.position
+            guard w.distance(to: c) > 1 else { return }
+            var yaw = atan2(w.y - c.y, w.x - c.x) * 180 / .pi
+            if yaw < 0 { yaw += 360 }
+            // Snap to 45° steps unless ⌥ is held.
+            if !event.modifierFlags.contains(.option) { yaw = ((yaw / 45).rounded() * 45).truncatingRemainder(dividingBy: 360) }
+            doc.camera3D = CameraMark(position: c, yaw: yaw)
             needsDisplay = true
         case .move(let anchor, let grab):
             let raw = anchor + (w - grab)
@@ -724,6 +833,7 @@ final class MapCanvasView: NSView {
         default: break
         }
         drag = .none
+        updateCursor()
         needsDisplay = true
     }
 
@@ -911,7 +1021,14 @@ final class MapCanvasView: NSView {
 
     func updateCursor() {
         guard let doc else { return }
-        if doc.drawTool { NSCursor.crosshair.set() } else if !spaceDown { NSCursor.arrow.set() }
+        if doc.drawTool { NSCursor.crosshair.set() }
+        else if spaceDown { return }
+        else if case .camera = drag { NSCursor.closedHand.set() }
+        else if case .cameraAim = drag { NSCursor.closedHand.set() }
+        else if doc.placement == nil, let window, cameraHit(at: convert(window.mouseLocationOutsideOfEventStream, from: nil), doc: doc) != nil {
+            NSCursor.openHand.set()
+        }
+        else { NSCursor.arrow.set() }
     }
 
     override func cursorUpdate(with event: NSEvent) { updateCursor() }
@@ -971,8 +1088,11 @@ final class MapCanvasView: NSView {
             item("Delete") { doc.deleteSelection() }
         }
         menu.addItem(.separator())
-        item("Open 3D View Here") {
-            doc.show3D = true
+        item("Open 3D View Here") { doc.open3D(at: w) }
+        item("Move 3D Camera Here") { doc.camera3D = CameraMark(position: doc.snapped(w), yaw: doc.cameraMark.yaw); self.needsDisplay = true }
+        if doc.mode == .things, doc.selection.count == 1, let t = doc.selection.first, t < doc.map.things.count {
+            let th = doc.map.things[t]
+            item("Open 3D View from This Thing") { doc.open3D(at: th.point, yaw: Double(th.angle)) }
         }
         return menu
     }

@@ -22,7 +22,7 @@ struct EditorView: View {
                     MapCanvas(doc: doc)
                     if doc.show3D {
                         Viewport3DView(map: doc.map, resources: doc.resources,
-                                       startPosition: start3D.0, startAngle: start3D.1,
+                                       startPosition: doc.cameraMark.position, startAngle: doc.cameraMark.yaw,
                                        onExit: { doc.show3D = false }, doc: doc)
                             .transition(.opacity)
                         VStack { Spacer(); Paint3DBar(doc: doc, paint: doc.paint) }
@@ -53,20 +53,6 @@ struct EditorView: View {
         .navigationTitle(doc.displayName)
     }
 
-    /// 3D camera start: selected thing, else cursor if inside a sector, else player 1 start.
-    private var start3D: (Vec2, Double) {
-        let m = doc.map
-        if doc.mode == .things, let t = doc.selection.first, t < m.things.count {
-            return (m.things[t].point, Double(m.things[t].angle))
-        }
-        if let p1 = m.things.first(where: { $0.type == 1 }) {
-            if m.sector(at: doc.canvas.cursor) != nil && doc.canvas.cursor.distance(to: p1.point) > 64 {
-                return (doc.canvas.cursor, Double(p1.angle))
-            }
-            return (p1.point, Double(p1.angle))
-        }
-        return (doc.canvas.cursor, 90)
-    }
 }
 
 // MARK: - Top bar

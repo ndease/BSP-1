@@ -44,6 +44,12 @@ struct UndoEntry {
     var wad: WadFile? = nil
 }
 
+/// The 3D camera's place on the map: position and facing (degrees, Doom convention).
+struct CameraMark: Equatable {
+    var position: Vec2
+    var yaw: Double
+}
+
 @MainActor final class EditorDocument: ObservableObject, Identifiable {
     let id = UUID()
 
@@ -72,6 +78,9 @@ struct UndoEntry {
     @Published var showDoorSheet = false
     /// Geometry picked up for placement (paste or prefab); follows the pointer until clicked down.
     @Published var placement: MapFragment?
+    /// Where the 3D view opens, shown as a camera marker on the map. Leaving the 3D view writes
+    /// the camera back here, so the marker shows where you were. nil = not placed yet.
+    @Published var camera3D: CameraMark?
     /// Set to ask the sidebar to switch to the prefab library.
     @Published var showPrefabs = false
     var doorStyle = DoorStyle()
@@ -185,6 +194,7 @@ struct UndoEntry {
 
     func openMap(_ name: String) throws {
         if !map.isEmpty || modifiedMaps.contains(map.name) { stashCurrentMap() }
+        camera3D = nil
         guard let entry = maps.first(where: { $0.name == name }) else { throw WadError.mapNotFound(name) }
         map = try DoomMapCodec.read(entry, from: wad)
         selection = []
@@ -408,6 +418,24 @@ struct UndoEntry {
         edit("Insert \(GameConfig.thing(t).name)") { $0.things.append(Thing(x: pt.x, y: pt.y, angle: 90, type: t)) }
         if mode != .things { mode = .things }
         selection = [map.things.count - 1]
+    }
+
+    /// The 3D camera marker, defaulting to player 1's start (or the middle of the map).
+    var cameraMark: CameraMark {
+        if let camera3D { return camera3D }
+        if let p1 = map.things.first(where: { $0.type == 1 }) { return CameraMark(position: p1.point, yaw: Double(p1.angle)) }
+        return CameraMark(position: map.isEmpty ? .init(0, 0) : map.bounds.center, yaw: 90)
+    }
+
+    /// Opens the 3D view at a point, keeping the camera's facing unless one is given.
+    func open3D(at p: Vec2? = nil, yaw: Double? = nil) {
+        var c = cameraMark
+        if let p { c.position = p }
+        if let yaw { c.yaw = yaw }
+        camera3D = c
+        placement = nil
+        drawTool = false
+        show3D = true
     }
 
     /// The type double-click inserts, and the one the thing palette highlights.

@@ -39,6 +39,12 @@ struct Viewport3DView: NSViewRepresentable {
 
     static func dismantleNSView(_ v: Viewport3DContainer, coordinator: ()) {
         v.metalView.isPaused = true
+        // Leave the camera marker on the 2D map where the 3D camera ended up.
+        if let r = v.metalView.renderer, let doc = v.metalView.doc {
+            let p = r.camera.position
+            let yaw = (r.camera.yaw.truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360)
+            MainActor.assumeIsolated { doc.camera3D = CameraMark(position: Vec2(p.x, p.y), yaw: yaw) }
+        }
     }
 }
 
