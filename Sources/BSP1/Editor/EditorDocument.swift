@@ -620,6 +620,29 @@ struct UndoEntry {
         return out
     }
 
+    /// If there are unsaved changes, asks whether to save them before the document goes away.
+    /// Returns true when it is safe to close (saved, or the user chose Don't Save).
+    func confirmClose(in window: NSWindow? = nil) -> Bool {
+        guard isDirty else { return true }
+        window?.makeKeyAndOrderFront(nil)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Do you want to save the changes to \(displayName)?"
+        let names = modifiedMaps.sorted()
+        let mapsLine = names.isEmpty ? "" : (names.count == 1 ? "Unsaved map: " : "Unsaved maps: ") + names.joined(separator: ", ") + "\n\n"
+        alert.informativeText = mapsLine + "Your changes will be lost if you don't save them."
+        alert.addButton(withTitle: "Save")
+        alert.addButton(withTitle: "Cancel")
+        let dontSave = alert.addButton(withTitle: "Don't Save")
+        dontSave.keyEquivalent = "d"
+        dontSave.keyEquivalentModifierMask = .command
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return save()
+        case .alertThirdButtonReturn: return true
+        default: return false
+        }
+    }
+
     @discardableResult
     func save() -> Bool {
         guard let url, wad.kind == .pwad else { return saveAs() }

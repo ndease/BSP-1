@@ -25,6 +25,15 @@ struct MapCanvas: NSViewRepresentable {
             }
         }
         if !doc.drawTool && !v.drawPoints.isEmpty { v.drawPoints = [] }
+        // Leaving the 3D view removes its Metal view, which held keyboard focus. Take focus
+        // back so keys like ` reach the canvas again.
+        if v.wasShowing3D && !doc.show3D {
+            DispatchQueue.main.async {
+                guard let w = v.window, w.attachedSheet == nil, !(w.firstResponder is NSTextView) else { return }
+                w.makeFirstResponder(v)
+            }
+        }
+        v.wasShowing3D = doc.show3D
         v.updateCursor()
         v.needsDisplay = true
     }
@@ -33,6 +42,7 @@ struct MapCanvas: NSViewRepresentable {
 final class MapCanvasView: NSView {
     weak var doc: EditorDocument?
     var lastFrameRequest = 0
+    var wasShowing3D = false
 
     // View transform
     var center = Vec2(0, 0)

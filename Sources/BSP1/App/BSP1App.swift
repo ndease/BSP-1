@@ -39,6 +39,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if !hasWindow { MainActor.assumeIsolated { WindowFactory.openWindow() } }
         }
     }
+    /// Quitting doesn't ask each window whether it may close, so check for unsaved maps here.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        MainActor.assumeIsolated {
+            for w in NSApp.orderedWindows {
+                guard let doc = (w.delegate as? CloseGuard)?.workspace?.doc else { continue }
+                if !doc.confirmClose(in: w) { return .terminateCancel }
+            }
+            return .terminateNow
+        }
+    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
 }
 
@@ -82,19 +92,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @Published var error: String?
 
     func open(_ url: URL) {
+        guard confirmReplace() else { return }
+        load(url)
+    }
+
+    private func load(_ url: URL) {
         do { doc = try EditorDocument(url: url) }
         catch { self.error = "\(url.lastPathComponent): \(error.localizedDescription)" }
     }
 
+    /// Opening or creating a WAD replaces this window's document, so offer to save it first.
+    private func confirmReplace() -> Bool { doc?.confirmClose() ?? true }
+
     func openPanel() {
+        guard confirmReplace() else { return }
         let p = NSOpenPanel()
         p.allowedContentTypes = [UTType(filenameExtension: "wad") ?? .data]
         p.allowsOtherFileTypes = true
         p.title = "Open WAD"
-        if p.runModal() == .OK, let u = p.url { open(u) }
+        if p.runModal() == .OK, let u = p.url { load(u) }
     }
 
-    func newMap() { doc = EditorDocument() }
+    func newMap() {
+        guard confirmReplace() else { return }
+        doc = EditorDocument()
+    }
 }
 
 @main
@@ -161,8 +183,17 @@ struct WindowConfigurator: NSViewRepresentable {
     func updateNSView(_ nsView: ConfiguratorView, context: Context) { nsView.workspace = workspace }
 
     final class ConfiguratorView: NSView {
-        weak var workspace: Workspace?
+        weak var workspace: Workspace? { didSet { closeGuard.workspace = workspace } }
         private var observer: NSObjectProtocol?
+        private let closeGuard = CloseGuard()
+
+        /// SwiftUI owns the window's delegate; put the close guard in front of it (again, if
+        /// SwiftUI has since replaced it).
+        private func installCloseGuard(on w: NSWindow) {
+            guard w.delegate !== closeGuard else { return }
+            closeGuard.original = w.delegate
+            w.delegate = closeGuard
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -173,12 +204,36 @@ struct WindowConfigurator: NSViewRepresentable {
             w.backgroundColor = NSColor(hex: 0x121213)
             w.isMovableByWindowBackground = false
             w.tabbingMode = .preferred
+            installCloseGuard(on: w)
             if let observer { NotificationCenter.default.removeObserver(observer) }
-            observer = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: w, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { ActiveWorkspace.shared.workspace = self?.workspace }
+            observer = NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: w, queue: .main) { [weak self, weak w] _ in
+                MainActor.assumeIsolated {
+                    ActiveWorkspace.shared.workspace = self?.workspace
+                    if let self, let w { self.installCloseGuard(on: w) }
+                }
             }
             if w.isKeyWindow || ActiveWorkspace.shared.workspace == nil { ActiveWorkspace.shared.workspace = workspace }
         }
+    }
+}
+
+/// Stands in front of the window's own delegate so closing a window with unsaved maps asks first.
+/// Every other delegate message is forwarded to the original delegate untouched.
+final class CloseGuard: NSObject, NSWindowDelegate {
+    weak var workspace: Workspace?
+    weak var original: NSWindowDelegate?
+
+    override func responds(to aSelector: Selector!) -> Bool {
+        super.responds(to: aSelector) || (original?.responds(to: aSelector) ?? false)
+    }
+    override func forwardingTarget(for aSelector: Selector!) -> Any? {
+        original?.responds(to: aSelector) == true ? original : super.forwardingTarget(for: aSelector)
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        let ok = MainActor.assumeIsolated { workspace?.doc?.confirmClose(in: sender) ?? true }
+        guard ok else { return false }
+        return original?.windowShouldClose?(sender) ?? true
     }
 }
 

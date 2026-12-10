@@ -31,7 +31,7 @@ struct Viewport3DView: NSViewRepresentable {
         v.update(map: map, resources: resources)
         if geometryChanged { doc?.paint.selection = []; doc?.paint.hover = nil }
         v.refreshHighlights()
-        if doc?.paint.pickerRequest == nil, v.window?.attachedSheet == nil,
+        if doc?.show3D != false, doc?.paint.pickerRequest == nil, v.window?.attachedSheet == nil,
            !(v.window?.firstResponder is NSTextView) {
             v.window?.makeFirstResponder(v.metalView)
         }
