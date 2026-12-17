@@ -62,6 +62,22 @@ import BSPCore
                     }
                     }
                 }
+                // --line-snap: draw tool with one point down, pointer just inside the player's room's
+                // nearest wall, to show the snap preview.
+                if args.contains("--line-snap"), let canvas = findCanvas(), let p1 = doc.map.things.first(where: { $0.type == 1 }),
+                   let l = doc.map.nearestLinedef(to: p1.point, within: 4096) {
+                    doc.drawTool = true
+                    doc.drawShape = .lines
+                    let a = doc.map.start(of: l), b = doc.map.end(of: l)
+                    let mid = a + (b - a) * 0.37
+                    let n = (p1.point - mid).length > 0 ? (p1.point - mid) * (1 / (p1.point - mid).length) : Vec2(0, 1)
+                    let far = Vec2(-n.y, n.x) * 40 + n * 160
+                    canvas.drawPoints = [doc.snapped(mid + far)]
+                    doc.focusRequest = Rect(minX: mid.x - 200, minY: mid.y - 200, maxX: mid.x + 200, maxY: mid.y + 200)
+                    doc.canvas.cursor = mid + n * 3
+                    let snap = canvas.drawSnap(doc)
+                    print("line-snap: wall \(l) \(a)→\(b), pointer \(doc.canvas.cursor) → \(snap.point) on line \(snap.linedef.map(String.init) ?? "none")")
+                }
                 if let n = value("--place").flatMap(Int.init), n < Prefabs.builtIn.count,
                    let p1 = doc.map.things.first(where: { $0.type == 1 }), let sec = doc.map.sector(at: p1.point) {
                     doc.setMode(.sectors)
@@ -225,7 +241,7 @@ import BSPCore
             let doc = EditorDocument(newMapNamed: "MAP01")
             ws.doc = doc
             doc.edit("Light Level") { $0.sectors[0].light = 200 }
-            print("check: before · map \(doc.map.name) · style \(doc.gameNaming.map { "\($0)" } ?? "?") · suggestion \(doc.suggestedMapName)")
+            print("check: before · map \(doc.map.name) · style \(doc.gameNaming.map { "\($0)" } ?? "?") · suggestion \(doc.suggestedMapName ?? "none")")
             print("check: rename to POOP →", doc.renameMap("MAP01", to: "POOP") ?? "ok")
             print("check: free names \(doc.freeMapNames.prefix(3).joined(separator: ", "))… (\(doc.freeMapNames.count))")
             print("check: rename →", doc.renameMap("MAP01", to: doc.suggestedMapName ?? "") ?? "ok", "· map \(doc.map.name)")

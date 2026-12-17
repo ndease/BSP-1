@@ -598,8 +598,10 @@ final class MapCanvasView: NSView {
         }
         // Draw tool
         if doc.drawTool {
-            let cursor = drawCursorWorld(doc)
+            let snap = drawSnap(doc)
+            let cursor = snap.point
             let cp = toView(cursor)
+            drawSnapMark(ctx, snap, doc: doc)
             // Crosshair
             ctx.setStrokeColor(NSColor(hex: 0xFF5A1F, alpha: 0.5).cgColor); ctx.setLineWidth(1)
             ctx.move(to: CGPoint(x: cp.x - 10, y: cp.y)); ctx.addLine(to: CGPoint(x: cp.x + 10, y: cp.y))
@@ -646,6 +648,32 @@ final class MapCanvasView: NSView {
         }
     }
 
+    /// Shows what the draw tool snapped to: the line it will split, lit up, with a diamond where
+    /// the new vertex goes; or a ring round an existing vertex it will join.
+    private func drawSnapMark(_ ctx: CGContext, _ snap: DrawSnap, doc: EditorDocument) {
+        let c = toView(snap.point)
+        if let l = snap.linedef {
+            ctx.saveGState()
+            ctx.setStrokeColor(CGTheme.hover); ctx.setLineWidth(3)
+            ctx.move(to: toView(doc.map.start(of: l))); ctx.addLine(to: toView(doc.map.end(of: l)))
+            ctx.strokePath()
+            let r: CGFloat = 6
+            ctx.move(to: CGPoint(x: c.x, y: c.y - r)); ctx.addLine(to: CGPoint(x: c.x + r, y: c.y))
+            ctx.addLine(to: CGPoint(x: c.x, y: c.y + r)); ctx.addLine(to: CGPoint(x: c.x - r, y: c.y)); ctx.closePath()
+            ctx.setFillColor(CGTheme.canvas); ctx.setStrokeColor(CGTheme.draw); ctx.setLineWidth(2)
+            ctx.drawPath(using: .fillStroke)
+            ctx.restoreGState()
+            if drawPoints.isEmpty {
+                drawLabel(ctx, String(format: "%.0f, %.0f", snap.point.x, snap.point.y), at: CGPoint(x: c.x, y: c.y + 12))
+            }
+        } else if snap.vertex != nil {
+            ctx.saveGState()
+            ctx.setStrokeColor(CGTheme.draw); ctx.setLineWidth(2)
+            ctx.strokeEllipse(in: CGRect(x: c.x - 7, y: c.y - 7, width: 14, height: 14))
+            ctx.restoreGState()
+        }
+    }
+
     private func drawLabel(_ ctx: CGContext, _ s: String, at p: CGPoint) {
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold),
@@ -678,15 +706,28 @@ final class MapCanvasView: NSView {
         }
     }
 
-    func drawCursorWorld(_ doc: EditorDocument) -> Vec2 {
-        let w = doc.canvas.cursor
-        if let v = doc.map.nearestVertex(to: w, within: pickRadius) { return doc.map.vertices[v].point }
-        if let first = drawPoints.first, first.distance(to: w) <= pickRadius { return first }
-        if NSEvent.modifierFlags.contains(.option) { return Vec2(w.x.rounded(), w.y.rounded()) }
-        // Snap onto a linedef if close, otherwise to grid.
-        let g = doc.snapped(w)
-        return g
+    /// Where the draw tool would put a point, and what it snapped to.
+    struct DrawSnap {
+        var point: Vec2
+        var vertex: Int? = nil
+        var linedef: Int? = nil
     }
+
+    /// Snapping for the draw tool, strongest first: an existing vertex, the path's first point,
+    /// a nearby line (on a grid crossing if there's one close by), then the grid. ⌥ turns it off.
+    func drawSnap(_ doc: EditorDocument) -> DrawSnap {
+        let w = doc.canvas.cursor
+        if let v = doc.map.nearestVertex(to: w, within: pickRadius) { return DrawSnap(point: doc.map.vertices[v].point, vertex: v) }
+        if let first = drawPoints.first, first.distance(to: w) <= pickRadius { return DrawSnap(point: first) }
+        if NSEvent.modifierFlags.contains(.option) { return DrawSnap(point: Vec2(w.x.rounded(), w.y.rounded())) }
+        if let l = doc.map.nearestLinedef(to: w, within: pickRadius) {
+            let p = doc.map.snapPoint(onLinedef: l, near: w, grid: doc.snap ? Double(doc.gridSize) : nil)
+            return DrawSnap(point: p, linedef: l)
+        }
+        return DrawSnap(point: doc.snapped(w))
+    }
+
+    func drawCursorWorld(_ doc: EditorDocument) -> Vec2 { drawSnap(doc).point }
 
     // MARK: - Drag and drop (thing palette)
 
