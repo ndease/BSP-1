@@ -192,7 +192,11 @@ struct CameraMark: Equatable {
         return Preferences.iwadPath.map { URL(fileURLWithPath: $0) }
     }
 
-    var isDoom1: Bool { iwadURL?.lastPathComponent.lowercased().hasPrefix("doom.wad") ?? false || iwadURL?.lastPathComponent.lowercased() == "doom1.wad" }
+    /// How the game names maps, read from the IWAD's own maps (so freedoom1.wad counts as
+    /// Doom 1). Set by `reloadResources`.
+    private(set) var gameNaming: MapNaming?
+    /// A Doom 1-style game: maps are E1M1–E4M9 and Doom 2-only things don't exist.
+    var isDoom1: Bool { gameNaming == .episodes }
 
     func reloadResources() {
         var stack: [WadFile] = []
@@ -203,6 +207,12 @@ struct CameraMark: Equatable {
             stack.append(wad)
         }
         resources = ResourceManager(wads: stack)
+        // The first WAD in the stack is the IWAD (or the document itself when it is one).
+        let iwad = (wad.kind == .iwad || stack.count > 1) ? stack.first : nil
+        gameNaming = iwad?.mapNaming ?? {
+            let name = iwadURL?.lastPathComponent.lowercased() ?? ""
+            return name.isEmpty ? nil : (name.hasPrefix("doom.wad") || name == "doom1.wad" || name.hasPrefix("freedoom1") ? .episodes : .maps)
+        }()
         // Pick sensible defaults present in this resource set.
         if resources.hasTexture("STARTAN3") == false, let first = resources.textureNames.first(where: { !$0.hasPrefix("AA") }) {
             defaults.wall = first; defaults.upper = first; defaults.lower = first
@@ -217,14 +227,13 @@ struct CameraMark: Equatable {
         // During init `map` is an empty MAP01 placeholder; it isn't a real map, so don't count it.
         let placeholder = map.isEmpty && !modifiedMaps.contains(map.name)
         let existing = Set(maps.map(\.name) + (placeholder ? [] : [map.name]))
-        if isDoom1 {
-            for e in 1...4 { for m in 1...9 where !existing.contains("E\(e)M\(m)") { return "E\(e)M\(m)" } }
-        }
-        for i in 1...99 {
-            let n = String(format: "MAP%02d", i)
-            if !existing.contains(n) { return n }
-        }
-        return "MAP99"
+        return MapNaming.firstFree(game: gameNaming ?? .maps, used: existing) ?? (gameNaming ?? .maps).example
+    }
+
+    /// Names the game can play that no map in this WAD uses yet, in order.
+    var freeMapNames: [String] {
+        let used = Set(maps.map(\.name) + [map.name])
+        return MapNaming.allowedNames(game: gameNaming).filter { !used.contains($0) }
     }
 
     // MARK: - Maps
@@ -252,6 +261,67 @@ struct CameraMark: Equatable {
         DoomMapCodec.store(map, in: &wad)
         maps = DoomMapCodec.maps(in: wad)
     }
+
+    /// Renames a map (the open one or another in the WAD). Returns an error message, or nil
+    /// when it worked. Undo history keeps working because its copies are renamed too.
+    @discardableResult
+    func renameMap(_ old: String, to raw: String) -> String? {
+        let new = raw.trimmingCharacters(in: .whitespaces).uppercased()
+        guard new != old else { return nil }
+        guard MapNaming.isPlayable(new, game: gameNaming) else {
+            return "\(new) isn't a map name the game can play. Use \(gameNaming?.range ?? "E1M1–E4M9 or MAP01–MAP32")."
+        }
+        guard !maps.contains(where: { $0.name == new }) && map.name != new else {
+            return "There's already a map named \(new)."
+        }
+        DoomMapCodec.rename(mapNamed: old, to: new, in: &wad)
+        func fix(_ e: inout UndoEntry) {
+            if e.map.name == old { e.map.name = new }
+            if var w = e.wad { DoomMapCodec.rename(mapNamed: old, to: new, in: &w); e.wad = w }
+        }
+        for i in undoStack.indices { fix(&undoStack[i]) }
+        for i in redoStack.indices { fix(&redoStack[i]) }
+        if map.name == old { map.name = new }
+        // The renamed map is new to whatever gets written (an IWAD's maps export only when changed).
+        modifiedMaps.remove(old)
+        modifiedMaps.insert(new)
+        maps = DoomMapCodec.maps(in: wad)
+        isDirty = true
+        scheduleCheck()
+        flash("Renamed \(old) to \(new)")
+        return nil
+    }
+
+    /// Asks for a new name for a map from the names the game can play that are still free.
+    /// Returns true if the map was renamed.
+    @discardableResult
+    func promptRenameMap(_ old: String) -> Bool {
+        let choices = freeMapNames
+        let alert = NSAlert()
+        alert.messageText = "Rename \(old)"
+        guard !choices.isEmpty else {
+            alert.informativeText = "Every map name this game plays (\(gameNaming?.range ?? "E1M1–E4M9, MAP01–MAP32")) is already used in this WAD."
+            alert.runModal()
+            return false
+        }
+        var info = gameNaming.map { "\(iwadURL?.lastPathComponent ?? "This game") is a \($0.gameName) game, so maps are named \($0.range)." }
+            ?? "Doom 1 games play E1M1–E4M9; Doom 2 games play MAP01–MAP32."
+        if !MapNaming.isPlayable(old, game: gameNaming) {
+            info += " \(old) can't be reached in the game until it's renamed."
+        }
+        alert.informativeText = info
+        let popup = NSPopUpButton(frame: NSRect(x: 0, y: 0, width: 160, height: 26), pullsDown: false)
+        popup.addItems(withTitles: choices)
+        popup.font = .monospacedSystemFont(ofSize: 13, weight: .medium)
+        alert.accessoryView = popup
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn, let pick = popup.titleOfSelectedItem else { return false }
+        return renameMap(old, to: pick) == nil
+    }
+
+    /// The first free name the game can play, for renaming a map it can't.
+    var suggestedMapName: String? { freeMapNames.first }
 
     func addMap(named name: String) {
         stashCurrentMap()
@@ -720,8 +790,10 @@ struct CameraMark: Equatable {
         checkTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 350_000_000)
             if Task.isCancelled { return }
-            let result = await Task.detached(priority: .utility) { MapChecker.check(m, resources: res) }.value
+            let checked = await Task.detached(priority: .utility) { MapChecker.check(m, resources: res) }.value
             if Task.isCancelled { return }
+            let naming = MapChecker.namingIssue(mapName: m.name, game: self?.gameNaming)
+            let result = (naming.map { [$0] } ?? []) + checked
             self?.issues = result
             // Visplane / drawseg / opening estimate: replays vanilla's renderer from sampled views.
             let limits = await Task.detached(priority: .utility) {
@@ -829,9 +901,13 @@ struct CameraMark: Equatable {
 
     /// Arguments that start the port on `map`. ZDoom-family ports take any lump name with
     /// `+map`; others only understand `-warp` for MAPxx / ExMy names (nil when that's impossible).
-    nonisolated static func warpArguments(map n: String, port: String) -> [String]? {
+    nonisolated static func isZDoomFamily(_ port: String) -> Bool {
         let exe = URL(fileURLWithPath: port).lastPathComponent.lowercased()
-        if exe.contains("zdoom") || exe.contains("zandronum") { return ["+map", n] }
+        return exe.contains("zdoom") || exe.contains("zandronum")
+    }
+
+    nonisolated static func warpArguments(map n: String, port: String) -> [String]? {
+        if isZDoomFamily(port) { return ["+map", n] }
         if n.hasPrefix("MAP"), let num = Int(n.dropFirst(3)) { return ["-warp", "\(num)"] }
         let c = Array(n)
         if c.count == 4, c[0] == "E", c[2] == "M", let e = Int(String(c[1])), let m = Int(String(c[3])) {
@@ -842,6 +918,35 @@ struct CameraMark: Equatable {
 
     /// Plays the map. With `fromCamera`, the player starts at the 3D camera marker instead of
     /// player 1's start; the map itself is left alone.
+    /// Play can't start this map's name: explain, and offer to rename it to a free name the
+    /// game can play, then play.
+    private func offerRenameBeforePlay(iwad: URL, port: String, fromCamera: Bool) {
+        let n = map.name
+        let game = gameNaming
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "\(URL(fileURLWithPath: port).lastPathComponent) can't start \(n)"
+        let rule = game.map { "\(iwad.lastPathComponent) is a \($0.gameName) game, which only plays maps named \($0.range)." }
+            ?? "Games only play maps named E1M1–E4M9 (Doom 1) or MAP01–MAP32 (Doom 2)."
+        var info = rule + " A map named \(n) would never be reached, here or when people play your WAD."
+        if let style = MapNaming(mapName: n), let game, style != game {
+            info += "\n\nTo keep \(n), choose a \(style.gameName) IWAD in the top bar instead"
+                + (style == .maps ? " (for example freedoom2.wad or DOOM2.WAD)." : " (for example freedoom1.wad or DOOM.WAD).")
+        }
+        alert.informativeText = info
+        if let suggestion = suggestedMapName {
+            alert.addButton(withTitle: "Rename to \(suggestion) and Play")
+            alert.addButton(withTitle: "Cancel")
+            if alert.runModal() == .alertFirstButtonReturn, renameMap(n, to: suggestion) == nil {
+                testPlay(fromCamera: fromCamera)
+            }
+        } else {
+            alert.informativeText += "\n\nEvery map name this game plays is already used in this WAD."
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+        }
+    }
+
     func testPlay(fromCamera: Bool = false) {
         guard let port = Preferences.sourcePortPath else {
             flash("No source port found — set one in Settings")
@@ -853,24 +958,27 @@ struct CameraMark: Equatable {
             flash("The 3D camera is outside the map — move it into a room first")
             return
         }
+        // Vanilla-style ports only reach maps named the game's way; -warp would quietly start
+        // the IWAD's own first map instead. GZDoom-family ports start any name with +map.
+        let n = map.name
+        if !Self.isZDoomFamily(port), !MapNaming.isPlayable(n, game: gameNaming) {
+            offerRenameBeforePlay(iwad: iwad, port: port, fromCamera: fromCamera)
+            return
+        }
         var out = preparedWad(playerStart: start)
         if out.kind == .iwad { out.kind = .pwad }
-        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("bsp1-test-\(map.name).wad")
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("bsp1-test-\(n).wad")
         do { try out.write(to: tmp) } catch { flash("Couldn't write test WAD"); return }
         var args = ["-iwad", iwad.path, "-file", tmp.path, "-skill", "4"]
         args += Preferences.sourcePortArgs.split(separator: " ").map(String.init).filter { !$0.isEmpty }
-        let n = map.name
-        let warp = Self.warpArguments(map: n, port: port)
-        args += warp ?? []
+        args += Self.warpArguments(map: n, port: port) ?? []
         let p = Process()
         p.executableURL = URL(fileURLWithPath: port)
         p.arguments = args
         do {
             try p.run()
             let portName = URL(fileURLWithPath: port).lastPathComponent
-            flash(warp == nil
-                  ? "Launched \(portName) — it can't start on a map named \(n), so pick it from its menu or rename it MAPxx / ExMy"
-                  : "Launched \(portName) → \(n)\(start == nil ? "" : " from the 3D camera")")
+            flash("Launched \(portName) → \(n)\(start == nil ? "" : " from the 3D camera")")
         } catch {
             flash("Failed to launch \(port)")
         }

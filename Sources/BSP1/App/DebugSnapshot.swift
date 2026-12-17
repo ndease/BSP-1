@@ -17,6 +17,8 @@ import BSPCore
         }
         if args.contains("--check-camera-start") { checkCameraStart(); return }
         if args.contains("--print-edit-menu") { printEditMenu(); return }
+        if args.contains("--check-new-map") { checkNewMap(); return }
+        if args.contains("--check-rename") { checkRename(); return }
         guard let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count else { return }
         let out = URL(fileURLWithPath: args[i + 1])
         func value(_ flag: String) -> String? {
@@ -199,6 +201,41 @@ import BSPCore
             print("check: map \(doc.map.name) real start \(Int(p1.x)),\(Int(p1.y)) \(p1.angle)° → test WAD start",
                   start.map { "\(Int($0.x)),\(Int($0.y)) \($0.angle)°" } ?? "MISSING")
             exit(start == nil ? 1 : 0)
+        }
+    }
+
+    /// `BSP1 --check-new-map`: makes a new untitled map with the configured IWAD and prints its
+    /// name, the game style and the naming warning a MAP01 would get.
+    static func checkNewMap() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            guard let ws = ActiveWorkspace.shared.workspace else { print("check: no window"); exit(1) }
+            ws.newMap()
+            guard let doc = ws.doc else { exit(1) }
+            print("check: IWAD \(doc.iwadURL?.lastPathComponent ?? "none") · style \(doc.gameNaming.map { "\($0)" } ?? "unknown") · new map \(doc.map.name)")
+            print("check: MAP01 here →", MapChecker.namingIssue(mapName: "MAP01", game: doc.gameNaming)?.message ?? "no warning")
+            exit(0)
+        }
+    }
+
+    /// `BSP1 --check-rename`: a MAP01 made under the configured IWAD, edited, renamed to the
+    /// game's style, then undone; prints what the WAD and editor hold at each step.
+    static func checkRename() {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+            guard let ws = ActiveWorkspace.shared.workspace else { print("check: no window"); exit(1) }
+            let doc = EditorDocument(newMapNamed: "MAP01")
+            ws.doc = doc
+            doc.edit("Light Level") { $0.sectors[0].light = 200 }
+            print("check: before · map \(doc.map.name) · style \(doc.gameNaming.map { "\($0)" } ?? "?") · suggestion \(doc.suggestedMapName)")
+            print("check: rename to POOP →", doc.renameMap("MAP01", to: "POOP") ?? "ok")
+            print("check: free names \(doc.freeMapNames.prefix(3).joined(separator: ", "))… (\(doc.freeMapNames.count))")
+            print("check: rename →", doc.renameMap("MAP01", to: doc.suggestedMapName ?? "") ?? "ok", "· map \(doc.map.name)")
+            doc.undo()
+            print("check: after undo · map \(doc.map.name) · light \(doc.map.sectors[0].light)")
+            let out = doc.preparedWad()
+            print("check: saved maps \(DoomMapCodec.maps(in: out).map(\.name))")
+            let issues = MapChecker.namingIssue(mapName: doc.map.name, game: doc.gameNaming)
+            print("check: naming warning →", issues?.message ?? "none")
+            exit(0)
         }
     }
 

@@ -198,6 +198,14 @@ public enum DoomMapCodec {
         }
     }
 
+    /// Renames a map by renaming its marker lump. Returns false if there is no such map.
+    @discardableResult
+    public static func rename(mapNamed name: String, to newName: String, in wad: inout WadFile) -> Bool {
+        guard let entry = maps(in: wad).first(where: { $0.name == name }) else { return false }
+        wad.lumps[entry.markerIndex].name = Lump.normalize(newName)
+        return true
+    }
+
     public static func remove(mapNamed name: String, from wad: inout WadFile) {
         if let entry = maps(in: wad).first(where: { $0.name == name }) {
             wad.lumps.removeSubrange(lumpRange(of: entry, in: wad))

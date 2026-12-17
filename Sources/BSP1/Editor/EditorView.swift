@@ -237,6 +237,9 @@ struct SidebarView: View {
                             MapRow(name: name, current: name == doc.map.name, supported: isSupported(name)) {
                                 doc.switchToMap(name)
                             }
+                            .contextMenu {
+                                Button("Rename…") { doc.promptRenameMap(name) }
+                            }
                         }
                     }
                     .padding(.horizontal, 8)
@@ -473,30 +476,42 @@ struct NewMapSheet: View {
     @State private var name = ""
 
     var body: some View {
+        let choices = doc.freeMapNames
         VStack(alignment: .leading, spacing: 14) {
             MicroLabel("New Map", color: Theme.text, size: 10)
-            TextField("MAP NAME", text: $name)
-                .textFieldStyle(.plain).font(Theme.mono(14, .semibold))
-                .padding(10).background(RoundedRectangle(cornerRadius: 4).fill(Theme.raised))
-                .onSubmit(create)
-            Text("A 512×512 starter room with a player start is created for you.")
+            if choices.isEmpty {
+                Text("Every map name this game plays is already used in this WAD.")
+                    .font(Theme.mono(11)).foregroundStyle(Theme.text)
+            } else {
+                Picker("Map", selection: $name) {
+                    ForEach(choices, id: \.self) { Text($0).font(Theme.mono(13, .semibold)).tag($0) }
+                }
+                .labelsHidden().pickerStyle(.menu).frame(width: 140)
+            }
+            Text(rule + " A 512×512 starter room with a player start is created for you.")
                 .font(Theme.mono(10)).foregroundStyle(Theme.textDim)
+                .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
                 HardwareKey(title: "CANCEL", width: 70, height: 28) { dismiss() }
                 HardwareKey(title: "CREATE", led: Theme.accent, active: true, width: 70, height: 28) { create() }
+                    .disabled(choices.isEmpty)
             }
         }
         .padding(20)
         .frame(width: 360)
         .background(Theme.panel)
-        .onAppear { name = doc.nextMapName() }
+        .onAppear { name = choices.first ?? "" }
+    }
+
+    private var rule: String {
+        guard let game = doc.gameNaming else { return "Doom 1 games play E1M1–E4M9; Doom 2 games play MAP01–MAP32." }
+        return "\(game.gameName) games play maps named \(game.range)."
     }
 
     private func create() {
-        let n = Lump.normalize(name.trimmingCharacters(in: .whitespaces))
-        guard !n.isEmpty else { return }
-        doc.addMap(named: n)
+        guard doc.freeMapNames.contains(name) else { return }
+        doc.addMap(named: name)
         dismiss()
     }
 }

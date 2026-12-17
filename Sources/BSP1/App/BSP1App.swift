@@ -350,6 +350,8 @@ struct EditorCommands: Commands {
             Button("Save Selection as Prefab…") { doc?.saveSelectionAsPrefab() }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
             Divider()
+            Button("Rename Map…") { if let doc { doc.promptRenameMap(doc.map.name) } }
+            Divider()
             Button("Join Sectors") { doc?.joinSelectedSectors(merge: false) }
                 .keyboardShortcut("j")
             Button("Merge Sectors") { doc?.joinSelectedSectors(merge: true) }
