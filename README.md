@@ -61,6 +61,7 @@ swift test -Xswiftc -F$F -Xlinker -F$F -Xlinker -rpath -Xlinker $F -Xlinker -rpa
   - Pick the face from the stock door textures in your IWAD (BIGDOOR, DOOR, SPCDOOR…).
   - Pick the lock: none, or the blue, yellow or red key. Keyed doors get matching DOORBLU, DOORYEL or DOORRED jambs automatically.
   - Choose auto-close or stay-open, and fast or normal speed.
+  - Choose what opens it: **THE DOOR** (press it) or **A SWITCH** (once or repeatable). A switch door's faces get no action; the door sector gets a new tag, and the editor then asks you to click the line that opens it, a switch or a line to walk over, which gets the matching special and tag (Esc skips this). Locked switch doors (#133/#99 blue, #135/#134 red, #137/#136 yellow) always open fast and stay open, the only kind vanilla Doom has. Build several doors together and one switch opens them all.
   - The editor sets the correct vanilla special, closes the door, centres the face on the line, leaves the face pegged so it travels with the door, and lower-unpegs the tracks so they stay put.
 - **Texturing in 3D (`).** Point at any wall part, floor or ceiling and it highlights.
   - The wall, floor or ceiling under the pointer glows faintly, so you can see what a click, drop or paint stroke will hit (orange in Paint). Click to select a surface; Shift-click adds more. Selected surfaces get a light orange tint and a thin orange outline; walls in front hide both, like the hover glow. ⌥-click samples a surface's texture into the brush.

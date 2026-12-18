@@ -44,6 +44,52 @@ import Foundation
         #expect(m.linedefs.indices.contains { m.frontSector(of: $0) == door && m.sidedefs[m.linedefs[$0].front!].middle == "DOORRED" })
     }
 
+    @Test func remoteLockedDoorIsTaggedAndOpenedByItsSwitch() throws {
+        var (m, line) = twoRooms()
+        var style = DoorStyle()
+        style.key = .blue
+        style.track = DoorStyle.keyTrack(.blue)!
+        style.remote = true
+        style.tag = 7
+        let door = try m.insertDoor(at: line, style: style)
+        #expect(m.sectors[door].tag == 7)
+        // The faces don't open it; only the switch does.
+        let faces = m.linedefs.indices.filter { m.backSector(of: $0) == door && m.frontSector(of: $0) != nil }
+        #expect(faces.count == 2 && faces.allSatisfy { m.linedefs[$0].special == 0 })
+        #expect(m.linedefs.indices.contains { m.frontSector(of: $0) == door && m.sidedefs[m.linedefs[$0].front!].middle == "DOORBLU" })
+        let wall = m.linedefs.indices.first { m.linedefs[$0].back == nil && m.frontSector(of: $0) != door }!
+        m.makeDoorSwitch(wall, special: style.switchSpecial, tag: style.tag)
+        #expect(m.linedefs[wall].special == 133 && m.linedefs[wall].tag == 7)
+        #expect(MapChecker.check(m, resources: nil).allSatisfy { !$0.message.lowercased().contains("tag") })
+    }
+
+    @Test func switchSpecialsMatchVanilla() {
+        var s = DoorStyle()
+        s.remote = true
+        let keyed: [(DoorKey, Int, Int)] = [(.blue, 133, 99), (.red, 135, 134), (.yellow, 137, 136)]
+        for (key, once, repeats) in keyed {
+            s.key = key
+            s.switchRepeats = false; #expect(s.switchSpecial == once)
+            s.switchRepeats = true; #expect(s.switchSpecial == repeats)
+            #expect(s.remoteKeyedIsFixed)
+        }
+        s.key = .none
+        let open: [(DoorBehavior, Bool, Int, Int)] = [(.openWaitClose, false, 29, 63), (.openWaitClose, true, 111, 114),
+                                                      (.stayOpen, false, 103, 61), (.stayOpen, true, 112, 115)]
+        for (b, fast, once, repeats) in open {
+            s.behavior = b; s.fast = fast
+            s.switchRepeats = false; #expect(s.switchSpecial == once)
+            s.switchRepeats = true; #expect(s.switchSpecial == repeats)
+        }
+        // Every one of them is a switch (S1/SR) door special in the game's list.
+        for sp in [29, 63, 111, 114, 103, 61, 112, 115, 133, 99, 135, 134, 137, 136] {
+            let def = GameConfig.lineSpecial(sp)
+            #expect(def.category == "Door" && (def.trigger == "S1" || def.trigger == "SR"), "#\(sp)")
+        }
+        #expect(!s.remoteKeyedIsFixed)
+        #expect(s.activatingSpecial == s.switchSpecial)
+    }
+
     @Test func insertDoorNeedsWalls() {
         var m = MapData(name: "MAP01")
         m.draw(path: [Vec2(0, 0), Vec2(0, 512), Vec2(512, 512), Vec2(512, 0)], closed: true)

@@ -239,6 +239,7 @@ struct CameraMark: Equatable {
     // MARK: - Maps
 
     func openMap(_ name: String) throws {
+        pendingDoorSwitch = nil
         if !map.isEmpty || modifiedMaps.contains(map.name) { stashCurrentMap() }
         camera3D = nil
         guard let entry = maps.first(where: { $0.name == name }) else { throw WadError.mapNotFound(name) }
@@ -704,7 +705,37 @@ struct CameraMark: Equatable {
         showDoorSheet = true
     }
 
-    func buildDoors(style: DoorStyle) {
+    /// A remote door waiting for its switch: the next line clicked on the map gets this special
+    /// and tag. Esc skips it.
+    @Published var pendingDoorSwitch: (tag: Int, special: Int, doors: Int)? = nil
+
+    /// The lowest tag no line or sector uses.
+    func nextFreeTag() -> Int {
+        let used = Set(map.linedefs.map(\.tag) + map.sectors.map(\.tag))
+        var t = 1
+        while used.contains(t) { t += 1 }
+        return t
+    }
+
+    /// Makes line `l` the switch for the remote door(s) just built.
+    func linkDoorSwitch(_ l: Int) {
+        guard let p = pendingDoorSwitch, l < map.linedefs.count else { return }
+        pendingDoorSwitch = nil
+        edit("Link Door Switch") { $0.makeDoorSwitch(l, special: p.special, tag: p.tag) }
+        selection = [l]
+        let def = GameConfig.lineSpecial(p.special)
+        flash("Line \(l) opens tag \(p.tag): \(def.trigger) \(def.name)")
+    }
+
+    func cancelDoorSwitch() {
+        guard let p = pendingDoorSwitch else { return }
+        pendingDoorSwitch = nil
+        flash("No switch yet: give a line special #\(p.special) and tag \(p.tag) to open \(p.doors == 1 ? "the door" : "the doors")")
+    }
+
+    func buildDoors(style requested: DoorStyle) {
+        var style = requested
+        if style.remote { style.tag = nextFreeTag() }
         doorStyle = style
         let widths: (String) -> Int? = { [resources] in resources.textureDefs[$0.uppercased()]?.width }
         var failures: [String] = []
@@ -734,6 +765,15 @@ struct CameraMark: Equatable {
                 mode = .sectors
                 selection = Set(doors.compactMap { map.sector(at: $0) })
             }
+        }
+        if style.remote && made > 0 {
+            // Next: pick the switch. Lines mode, so the line under the pointer lights up.
+            mode = .linedefs
+            selection = []
+            pendingDoorSwitch = (style.tag, style.switchSpecial, made)
+            let what = made == 1 ? "Door built" : "\(made) doors built"
+            flash("\(what) with tag \(style.tag) · Click the line that opens \(made == 1 ? "it" : "them") (a switch or walk-over line) · Esc to skip")
+            return
         }
         if let f = failures.first { flash(made > 0 ? "\(made) door(s) built · \(failures.count) failed: \(f)" : f) }
         else { flash(made == 1 ? "Door built" : "\(made) doors built") }

@@ -249,12 +249,7 @@ struct InspectorView: View {
         .padding(.top, 14)
     }
 
-    private func nextFreeTag() -> Int {
-        let used = Set(doc.map.linedefs.map(\.tag) + doc.map.sectors.map(\.tag))
-        var t = 1
-        while used.contains(t) { t += 1 }
-        return t
-    }
+    private func nextFreeTag() -> Int { doc.nextFreeTag() }
 
     @ViewBuilder
     private func sideSection(front: Bool, lines: [Int]) -> some View {

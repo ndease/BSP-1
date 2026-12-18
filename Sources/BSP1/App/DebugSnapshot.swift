@@ -31,10 +31,38 @@ import BSPCore
                 if let s = value("--select").flatMap(Int.init) { doc.selection = [s] }
                 if args.contains("--3d") { doc.show3D = true }
                 if args.contains("--draw") { doc.drawTool = true }
+                if args.contains("--door-remote") { doc.doorStyle.remote = true; doc.doorStyle.key = .blue }
                 if args.contains("--door") {
                     doc.setMode(.linedefs)
                     doc.selection = Set(doc.map.linedefs.indices.filter { doc.map.linedefs[$0].back != nil }.prefix(1))
                     doc.requestDoor()
+                }
+                // --door-switch: build a remote blue door on the first doorway, then sit waiting
+                // for its switch with the pointer on a nearby wall.
+                if args.contains("--door-switch") {
+                    let d = doc.defaults
+                    doc.edit("Rooms") { m in
+                        m = MapData(name: m.name)
+                        m.draw(path: [Vec2(0, 0), Vec2(0, 256), Vec2(640, 256), Vec2(640, 0)], closed: true, defaults: d)
+                        m.draw(path: [Vec2(320, 0), Vec2(320, 256)], closed: false, defaults: d)
+                        m.things.append(Thing(x: 96, y: 128, angle: 0, type: 1))
+                    }
+                    doc.setMode(.linedefs)
+                    doc.selection = Set(doc.map.linedefs.indices.filter { doc.map.linedefs[$0].back != nil })
+                    var style = DoorStyle()
+                    style.key = .blue; style.track = "DOORBLU"; style.remote = true
+                    doc.buildDoors(style: style)
+                    doc.focusRequest = Rect(minX: -64, minY: -192, maxX: 704, maxY: 448)
+                    doc.canvas.cursor = Vec2(160, 256)
+                    // --door-linked lines|sectors: link the left room's top wall as the switch, then
+                    // select it (lines) or the door (sectors) to show the tag highlight.
+                    if let how = value("--door-linked"), let wall = doc.map.nearestLinedef(to: Vec2(160, 256), within: 2) {
+                        doc.linkDoorSwitch(wall)
+                        if how == "sectors", let door = doc.map.sector(at: Vec2(320, 128)) {
+                            doc.setMode(.sectors); doc.selection = [door]
+                        }
+                    }
+                    if let p = doc.pendingDoorSwitch { print("door-switch: tag \(p.tag), switch special #\(p.special), doors \(p.doors)") }
                 }
                 if args.contains("--offset") { doc.paint.tool = .offset }
                 if let n = value("--floor3d").flatMap(Int.init) { doc.paint.selection = [.floor(sector: n)] }

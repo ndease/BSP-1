@@ -56,13 +56,34 @@ struct DoorBuilderSheet: View {
                         keyButton(.red, "RED", Theme.danger)
                     }
 
-                    SectionHeader(title: "Behaviour")
+                    SectionHeader(title: "Opened By")
                     HStack(spacing: 6) {
-                        HardwareKey(title: "AUTO-CLOSE", led: Theme.sectorGreen, active: style.behavior == .openWaitClose, width: 104, height: 30) { style.behavior = .openWaitClose }
-                        HardwareKey(title: "STAY OPEN", led: Theme.sectorGreen, active: style.behavior == .stayOpen, width: 96, height: 30) { style.behavior = .stayOpen }
-                        Rectangle().fill(Theme.hairline).frame(width: 0.5, height: 22).padding(.horizontal, 4)
-                        HardwareKey(title: "FAST", led: Theme.accent, active: style.fast && style.key == .none, width: 60, height: 30) {
-                            if style.key == .none { style.fast.toggle() } else { doc.flash("Vanilla keyed doors can't be fast") }
+                        HardwareKey(title: "THE DOOR", led: Theme.sectorGreen, active: !style.remote, width: 92, height: 30) { style.remote = false }
+                        HardwareKey(title: "A SWITCH", led: Theme.sectorGreen, active: style.remote, width: 92, height: 30) { style.remote = true }
+                        if style.remote {
+                            Rectangle().fill(Theme.hairline).frame(width: 0.5, height: 22).padding(.horizontal, 4)
+                            HardwareKey(title: "ONCE", active: !style.switchRepeats, width: 56, height: 30) { style.switchRepeats = false }
+                            HardwareKey(title: "REPEAT", active: style.switchRepeats, width: 68, height: 30) { style.switchRepeats = true }
+                        }
+                    }
+                    if style.remote {
+                        Text("After building, click the line that opens it: a switch, or a line to walk over. The door and that line share a new tag.")
+                            .font(Theme.mono(9)).foregroundStyle(Theme.textFaint).fixedSize(horizontal: false, vertical: true).padding(.top, 5)
+                    }
+
+                    SectionHeader(title: "Behaviour")
+                    if style.remoteKeyedIsFixed {
+                        Text("Locked switch doors open fast and stay open: it's the only kind vanilla Doom has.")
+                            .font(Theme.mono(10)).foregroundStyle(Theme.textDim).fixedSize(horizontal: false, vertical: true)
+                            .frame(height: 30, alignment: .leading)
+                    } else {
+                        HStack(spacing: 6) {
+                            HardwareKey(title: "AUTO-CLOSE", led: Theme.sectorGreen, active: style.behavior == .openWaitClose, width: 104, height: 30) { style.behavior = .openWaitClose }
+                            HardwareKey(title: "STAY OPEN", led: Theme.sectorGreen, active: style.behavior == .stayOpen, width: 96, height: 30) { style.behavior = .stayOpen }
+                            Rectangle().fill(Theme.hairline).frame(width: 0.5, height: 22).padding(.horizontal, 4)
+                            HardwareKey(title: "FAST", led: Theme.accent, active: style.fast && (style.key == .none || style.remote), width: 60, height: 30) {
+                                if style.key == .none { style.fast.toggle() } else { doc.flash("Vanilla keyed doors can't be fast") }
+                            }
                         }
                     }
 
@@ -92,14 +113,14 @@ struct DoorBuilderSheet: View {
             Rectangle().fill(Theme.hairline).frame(height: 0.5)
             footer
         }
-        .frame(width: 760, height: 600)
+        .frame(width: 760, height: 680)
         .background(Theme.panel)
         .onAppear {
             style = doc.doorStyle
             if !doc.resources.hasTexture(style.face), let f = faces.first { style.face = f }
             syncTrack()
         }
-        .onChange(of: style.key) { _, _ in syncTrack(); if style.key != .none { style.fast = false } }
+        .onChange(of: style.key) { _, _ in syncTrack(); if style.key != .none && !style.remote { style.fast = false } }
         .sheet(isPresented: $showAllTextures) {
             TexturePicker(kind: .wall, resources: doc.resources, importer: doc, current: style.face, allowNone: false) { style.face = $0 }
         }
@@ -134,10 +155,11 @@ struct DoorBuilderSheet: View {
             .clipShape(RoundedRectangle(cornerRadius: 4))
             .overlay(RoundedRectangle(cornerRadius: 4).strokeBorder(Theme.hairline, lineWidth: 0.5))
 
-            Readout(key: "Special", value: "#\(style.special)")
-            Text(GameConfig.lineSpecial(style.special).name)
+            let sp = style.activatingSpecial
+            Readout(key: style.remote ? "Switch special" : "Special", value: "#\(sp)")
+            Text(GameConfig.lineSpecial(sp).name)
                 .font(Theme.mono(10)).foregroundStyle(Theme.textDim).fixedSize(horizontal: false, vertical: true)
-            Readout(key: "Trigger", value: GameConfig.lineSpecial(style.special).trigger, valueColor: triggerColor(GameConfig.lineSpecial(style.special).trigger))
+            Readout(key: "Trigger", value: GameConfig.lineSpecial(sp).trigger, valueColor: triggerColor(GameConfig.lineSpecial(sp).trigger))
             if let w = doc.textureWidth(style.face), let h = doc.resources.textureDefs[style.face]?.height {
                 Readout(key: "Face size", value: "\(w)×\(h)")
                 Text("Faces are centred on the line, unpegged so they travel with the door; tracks are lower-unpegged so they stay put.")

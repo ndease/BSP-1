@@ -17,8 +17,39 @@ public struct DoorStyle: Hashable, Sendable {
     public var fast: Bool = false
     /// Insert Door: thickness of the carved door sector.
     public var depth: Int = 16
+    /// Remote doors open from a switch (or walk-over line) elsewhere instead of by pressing the
+    /// door: their faces get no action, and the door sector gets `tag`.
+    public var remote: Bool = false
+    /// Remote doors: whether the switch works every time (SR) or once (S1).
+    public var switchRepeats: Bool = false
+    /// Remote doors: the tag shared by the door sector and its switch. Set when building.
+    public var tag: Int = 0
 
     public init() {}
+
+    /// Vanilla has only one kind of keyed remote door: it opens fast and stays open.
+    public var remoteKeyedIsFixed: Bool { remote && key != .none }
+
+    /// The switch line's special for a remote door (the door's own faces get none).
+    public var switchSpecial: Int {
+        let r = switchRepeats
+        switch key {
+        case .blue: return r ? 99 : 133
+        case .red: return r ? 134 : 135
+        case .yellow: return r ? 136 : 137
+        case .none:
+            switch (behavior, fast) {
+            case (.openWaitClose, false): return r ? 63 : 29
+            case (.openWaitClose, true): return r ? 114 : 111
+            case (.stayOpen, false): return r ? 61 : 103
+            case (.stayOpen, true): return r ? 115 : 112
+            }
+        }
+    }
+
+    /// The special the editor puts on the line that opens the door: the faces for a door you
+    /// press, the switch for a remote one.
+    public var activatingSpecial: Int { remote ? switchSpecial : special }
 
     /// Vanilla linedef special for this combination (fast keyed doors don't exist in vanilla).
     public var special: Int {
@@ -78,7 +109,7 @@ extension MapData {
                 // The door sector must be on the back so the DR action opens it.
                 if fs == s { flip(linedefs: [l]) }
                 guard let outside = linedefs[l].front, let inside = linedefs[l].back else { continue }
-                linedefs[l].special = style.special
+                linedefs[l].special = style.remote ? 0 : style.special
                 linedefs[l].tag = 0
                 linedefs[l].flags.remove(.upperUnpegged)   // face travels with the door
                 linedefs[l].flags.remove(.impassable)
@@ -110,7 +141,7 @@ extension MapData {
         guard faces > 0 else { throw DoorError.noNeighbours }
         sectors[s].ceilingHeight = sectors[s].floorHeight
         sectors[s].special = 0
-        sectors[s].tag = 0
+        sectors[s].tag = style.remote ? style.tag : 0
         return faces
     }
 
@@ -185,5 +216,14 @@ extension MapData {
             throw error
         }
         return door
+    }
+}
+
+extension MapData {
+    /// Makes line `l` the switch for remote doors tagged `tag`.
+    public mutating func makeDoorSwitch(_ l: Int, special: Int, tag: Int) {
+        guard l < linedefs.count else { return }
+        linedefs[l].special = special
+        linedefs[l].tag = tag
     }
 }

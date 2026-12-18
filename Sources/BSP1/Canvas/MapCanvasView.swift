@@ -441,7 +441,7 @@ final class MapCanvasView: NSView {
             var fill: CGColor?
             if selected { fill = CGTheme.selectionFill }
             else if hover == i { fill = CGTheme.hoverFill }
-            else if tagged { fill = NSColor(hex: 0x34C77B, alpha: 0.14).cgColor }
+            else if tagged { fill = NSColor(hex: 0x34C77B, alpha: 0.26).cgColor }
             else if inSectors && !doc.showTextures {
                 let l = Double(map.sectors[i].light) / 255
                 fill = NSColor(white: 1, alpha: 0.015 + 0.05 * l).cgColor
@@ -451,6 +451,83 @@ final class MapCanvasView: NSView {
             ctx.setFillColor(fill)
             ctx.fillPath(using: .evenOdd)
         }
+    }
+
+    /// Makes tag links easy to see, even for a thin door: outlines the selected line's tagged
+    /// sectors in green (Lines mode), and draws a dashed lead from the selection to each partner
+    /// with its tag (both modes).
+    private func drawTagLinks(_ ctx: CGContext, doc: EditorDocument) {
+        let map = doc.map
+        func centre(ofSector s: Int) -> Vec2? {
+            guard s < sectorBoxes.count else { return nil }
+            let b = sectorBoxes[s]
+            return Vec2((b.minX + b.maxX) / 2, (b.minY + b.maxY) / 2)
+        }
+        func mid(ofLine l: Int) -> Vec2 { (map.start(of: l) + map.end(of: l)) / 2 }
+        var leads: [(from: Vec2, to: Vec2, tag: Int)] = []
+        ctx.saveGState()
+        switch doc.mode {
+        case .linedefs:
+            let sectors = tagHighlightSectors(doc)
+            guard !sectors.isEmpty else { ctx.restoreGState(); return }
+            // Outline every tagged sector.
+            ctx.setStrokeColor(CGTheme.tagged); ctx.setLineWidth(2.5)
+            for l in map.linedefs.indices {
+                let touches = [map.frontSector(of: l), map.backSector(of: l)].contains { $0.map(sectors.contains) ?? false }
+                guard touches else { continue }
+                ctx.move(to: toView(map.start(of: l))); ctx.addLine(to: toView(map.end(of: l)))
+            }
+            ctx.strokePath()
+            for l in doc.selection where l < map.linedefs.count && map.linedefs[l].tag != 0 {
+                let tag = map.linedefs[l].tag
+                for s in sectors where map.sectors[s].tag == tag {
+                    if let c = centre(ofSector: s) { leads.append((mid(ofLine: l), c, tag)) }
+                }
+            }
+        case .sectors:
+            let lines = tagHighlightLines(doc)
+            guard !lines.isEmpty else { ctx.restoreGState(); return }
+            for s in doc.selection where s < map.sectors.count && map.sectors[s].tag != 0 {
+                let tag = map.sectors[s].tag
+                guard let c = centre(ofSector: s) else { continue }
+                for l in lines where map.linedefs[l].tag == tag { leads.append((c, mid(ofLine: l), tag)) }
+            }
+        default: break
+        }
+        // Too many leads would just be noise.
+        if leads.count <= 24 {
+            ctx.setStrokeColor(CGTheme.tagged); ctx.setLineWidth(1.5)
+            ctx.setLineDash(phase: 0, lengths: [6, 4])
+            for lead in leads { ctx.move(to: toView(lead.from)); ctx.addLine(to: toView(lead.to)) }
+            ctx.strokePath()
+            ctx.setLineDash(phase: 0, lengths: [])
+            ctx.setFillColor(CGTheme.tagged)
+            for lead in leads {
+                let e = toView(lead.to)
+                ctx.fillEllipse(in: CGRect(x: e.x - 3.5, y: e.y - 3.5, width: 7, height: 7))
+            }
+            var labelled = Set<Int>()
+            for lead in leads where labelled.insert(lead.tag).inserted {
+                let a = toView(lead.from), b = toView(lead.to)
+                drawTagLabel(ctx, "TAG \(lead.tag)", at: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + 6))
+            }
+        }
+        ctx.restoreGState()
+    }
+
+    private func drawTagLabel(_ ctx: CGContext, _ s: String, at p: CGPoint) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold),
+            .foregroundColor: NSColor(hex: 0x0C0C0D),
+        ]
+        let str = NSAttributedString(string: s, attributes: attrs)
+        let size = str.size()
+        let r = CGRect(x: p.x - size.width / 2 - 5, y: p.y - 2, width: size.width + 10, height: size.height + 4)
+        ctx.setFillColor(CGTheme.tagged)
+        ctx.fill(r)
+        NSGraphicsContext.saveGraphicsState()
+        str.draw(at: CGPoint(x: r.minX + 5, y: r.minY + 2))
+        NSGraphicsContext.restoreGraphicsState()
     }
 
     /// Sectors whose tag matches the selected linedef(s), and vice versa.
@@ -509,7 +586,7 @@ final class MapCanvasView: NSView {
         stroke(twoSided, CGTheme.twoSided, 1)
         stroke(oneSided, CGTheme.oneSided, 1.25)
         stroke(special, CGTheme.special, 1.25)
-        stroke(tagged, CGTheme.tagged, 2)
+        stroke(tagged, CGTheme.tagged, 3)
         stroke(ticks, CGTheme.twoSided, 1)
         stroke(selected, CGTheme.selection, 2)
 
@@ -640,6 +717,26 @@ final class MapCanvasView: NSView {
                 let len = drawPoints.last!.distance(to: cursor)
                 drawLabel(ctx, String(format: "%.0f", len), at: CGPoint(x: (toView(drawPoints.last!).x + cp.x) / 2, y: (toView(drawPoints.last!).y + cp.y) / 2 + 8))
             }
+        }
+        drawTagLinks(ctx, doc: doc)
+        // Picking a remote door's switch: light up its door sectors' outlines and the line that
+        // a click would pick.
+        if let doc = self.doc, let pending = doc.pendingDoorSwitch {
+            ctx.saveGState()
+            ctx.setStrokeColor(CGTheme.tagged); ctx.setLineWidth(2.5)
+            for l in doc.map.linedefs.indices {
+                let tagged = [doc.map.frontSector(of: l), doc.map.backSector(of: l)].contains { s in s.map { doc.map.sectors[$0].tag == pending.tag } ?? false }
+                guard tagged else { continue }
+                ctx.move(to: toView(doc.map.start(of: l))); ctx.addLine(to: toView(doc.map.end(of: l)))
+            }
+            ctx.strokePath()
+            if let l = doc.map.nearestLinedef(to: doc.canvas.cursor, within: pickRadius) {
+                let a = toView(doc.map.start(of: l)), b = toView(doc.map.end(of: l))
+                ctx.setStrokeColor(CGTheme.draw); ctx.setLineWidth(4)
+                ctx.move(to: a); ctx.addLine(to: b); ctx.strokePath()
+                drawLabel(ctx, "SWITCH · TAG \(pending.tag)", at: CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 + 10))
+            }
+            ctx.restoreGState()
         }
         // Moving: show delta
         if case let .move(anchor, _) = drag, let doc = self.doc {
@@ -785,6 +882,13 @@ final class MapCanvasView: NSView {
         if doc.placement != nil {
             // ⌥-click stamps repeatedly; a plain click drops it and returns to editing.
             doc.commitPlacement(at: w, keepGoing: event.modifierFlags.contains(.option))
+            needsDisplay = true
+            return
+        }
+
+        if doc.pendingDoorSwitch != nil {
+            if let l = doc.map.nearestLinedef(to: w, within: pickRadius) { doc.linkDoorSwitch(l) }
+            else { doc.flash("Click a line to make it the door's switch · Esc to skip") }
             needsDisplay = true
             return
         }
@@ -1092,7 +1196,8 @@ final class MapCanvasView: NSView {
             drawPoints = []; shapeStart = nil
             needsDisplay = true; return
         case 53: // esc
-            if doc.placement != nil { doc.cancelPlacement() }
+            if doc.pendingDoorSwitch != nil { doc.cancelDoorSwitch() }
+            else if doc.placement != nil { doc.cancelPlacement() }
             else if !drawPoints.isEmpty { drawPoints = [] }
             else if shapeStart != nil { shapeStart = nil }
             else if doc.drawTool { doc.drawTool = false }
