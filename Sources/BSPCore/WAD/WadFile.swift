@@ -105,7 +105,11 @@ public struct WadFile: Sendable {
     }
 
     public func write(to url: URL) throws {
+#if os(WASI)
+        try serialized().write(to: url)   // WASI has no temporary files for an atomic write
+#else
         try serialized().write(to: url, options: .atomic)
+#endif
     }
 
     // MARK: Lookup
