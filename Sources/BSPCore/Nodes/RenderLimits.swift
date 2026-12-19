@@ -77,7 +77,7 @@ public enum RenderLimits {
         results.withUnsafeMutableBufferPointer { out in
             let buffer = out
             let chunks = max(1, min(located.count, ProcessInfo.processInfo.activeProcessorCount * 4))
-            DispatchQueue.concurrentPerform(iterations: chunks) { c in
+            parallelFor(chunks) { c in
                 var r = Renderer(scene: scene, width: options.viewWidth, height: options.viewHeight)
                 var i = c
                 while i < located.count {
@@ -529,4 +529,14 @@ public enum RenderLimits {
             if (silBottom || masked) && !clipsBottom { counts.openings += n }
         }
     }
+}
+
+/// Runs `body` for 0..<n: in parallel on platforms with threads, in turn on WebAssembly (WASI),
+/// which has no Dispatch.
+private func parallelFor(_ n: Int, _ body: (Int) -> Void) {
+#if os(WASI)
+    for i in 0..<n { body(i) }
+#else
+    DispatchQueue.concurrentPerform(iterations: n, execute: body)
+#endif
 }
